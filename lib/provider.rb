@@ -20,6 +20,19 @@ class Provider
     end
   end
 
+  def self.shared_failure?(error)
+    case error
+    when HTTPError
+      [401, 403, 408, 429].include?(error.code) || (500..599).cover?(error.code)
+    when SocketError, Timeout::Error, EOFError, Errno::ECONNREFUSED, Errno::ECONNRESET,
+         Errno::EHOSTUNREACH, Errno::ENETUNREACH, Errno::ETIMEDOUT, Errno::EPIPE,
+         OpenSSL::SSL::SSLError
+      true
+    else
+      false
+    end
+  end
+
   attr_reader :name, :market
 
   def initialize(name, market)

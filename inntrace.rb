@@ -39,13 +39,8 @@ def ingest(db, provider, limit, spacing, budget)
     begin
       prices = provider.fetch(batch)
     rescue StandardError => e
-      delay = [60 * 2**[batch.map { |r| r['failures'] }.max, 10].min, 86_400].min
-      global = e.is_a?(Provider::HTTPError) && [401,403,429,503].include?(e.code)
-      delay = [delay,e.delay.to_i].max if e.is_a?(Provider::HTTPError)
-      retry_at = Time.now.to_i + delay
-      ids = batch.map { |r| r.fetch('id') }.join(',')
-      cooldown = global ? "UPDATE quota SET resume_at=max(resume_at,#{retry_at});" : ''
-      db.sql("BEGIN; UPDATE stay SET failures=failures+1,due=#{retry_at} WHERE id IN (#{ids}); #{cooldown} COMMIT;")
+      retry_after = e.is_a?(Provider::HTTPError) ? e.delay.to_i : 0
+      delay = db.retry_batch(batch, Time.now.to_i, shared: Provider.shared_failure?(e), retry_after: retry_after)
       warn "Quote failed (#{e.class}#{": HTTP #{e.code}" if e.is_a?(Provider::HTTPError)}), retry after #{delay}s"
       return false
     end
@@ -116,7 +111,7 @@ def run(args)
       if command == 'work'
         # Return to the planner between requests, including when a request spans midnight.
         ingest(db, provider, 1, spacing, budget) do |wake_at, reason|
-          break if Time.now.utc.to_date != planned
+          next if Time.now.utc.to_date != planned
           delay = wake_at - Time.now.to_f
           if delay.positive?
             puts "Waiting until #{Time.at(wake_at).utc.iso8601} (#{reason})." if delay >= 60

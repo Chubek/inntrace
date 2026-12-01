@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS quota (
   singleton INTEGER PRIMARY KEY CHECK(singleton=1), day TEXT, used INTEGER, resume_at INTEGER
 );
 INSERT OR IGNORE INTO quota VALUES(1,'',0,0);
+-- Present only while consecutive provider-wide failures are outstanding.
+CREATE TABLE IF NOT EXISTS provider_backoff (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1), failures INTEGER NOT NULL CHECK(failures>0)
+);
 CREATE VIEW IF NOT EXISTS price_changes AS
 WITH history AS (
   SELECT stay_id, observed, total_cents,

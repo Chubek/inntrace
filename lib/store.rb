@@ -97,6 +97,27 @@ class Store
     sql(statement % {today: literal(today), horizon: literal(today+364), now: Integer(now)})
   end
 
+  def retry_batch(batch, now, shared:, retry_after:)
+    prior = batch.map { |job| job.fetch('failures') }.max
+    stay_delay = 60 * 2**[prior, 10].min
+    stay_delay = [stay_delay, retry_after].max
+    update_provider = ''
+    if shared
+      row = sql('SELECT failures FROM provider_backoff').first
+      failures = row ? row.fetch('failures') : 0
+      shared_delay = [60 * 2**[failures, 6].min, 3600].min
+      shared_delay = [shared_delay, retry_after].max
+      stay_delay = [stay_delay, shared_delay].max
+      update_provider = "INSERT INTO provider_backoff VALUES(1,1)
+                         ON CONFLICT(singleton) DO UPDATE SET failures=failures+1;
+                         UPDATE quota SET resume_at=max(resume_at,#{now+shared_delay});"
+    end
+    ids = batch.map { |job| job.fetch('id') }.join(',')
+    sql("BEGIN; UPDATE stay SET failures=failures+1,due=#{now+stay_delay} WHERE id IN (#{ids});
+         #{update_provider} COMMIT;")
+    stay_delay
+  end
+
   def record(batch, prices, now)
     updates = batch.map do |job|
       amount = prices.fetch(job.fetch('listing'))
@@ -106,6 +127,6 @@ class Store
        UPDATE stay SET due=(SELECT due FROM refresh_schedule WHERE stay_id=#{id}),
          failures=0 WHERE id=#{id};"
     end
-    sql("BEGIN; #{updates.join("\n")} COMMIT;")
+    sql("BEGIN; #{updates.join("\n")} DELETE FROM provider_backoff; COMMIT;")
   end
 end

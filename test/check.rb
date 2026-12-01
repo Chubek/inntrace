@@ -172,4 +172,84 @@ Dir.mktmpdir do |dir|
   check(db.plan(keys,'demo',date+4,now+4*86400) == 56, 'inactive listing extended')
   check(db.plan(both,'demo',date+4,now+4*86400) == 56, 'reactivation missed a date')
 end
+Dir.mktmpdir do |dir|
+  path = File.join(dir,'idle.sqlite3')
+  db = Store.new(path)
+  start = Time.utc(2027,1,1,23,50)
+  midnight = Time.utc(2027,1,2).to_i
+  keys = {'alder'=>'1'}
+  file = File.join(dir,'properties.json')
+  File.write(file,JSON.generate(keys))
+  db.plan(keys,'demo/nl/desktop/EUR/one-room',start.to_date,start.to_i)
+  # Exhausted today; a persisted cooldown also extends five minutes into tomorrow.
+  db.sql("UPDATE quota SET day='2027-01-01', used=1, resume_at=#{midnight+300}")
+  # Run the continuous command with a process-local clock so an overnight wait is instantaneous.
+  worker = <<~'RUBY'
+    require_relative 'inntrace'
+    clock = Time.utc(2027,1,1,23,50)
+    sleeps = 0
+    Time.define_singleton_method(:now) { clock }
+    define_singleton_method(:sleep) do |seconds|
+      sleeps += 1
+      raise 'Unexpected repeated polling' if sleeps > 3
+      clock += seconds
+      puts "test wake #{clock.to_i}"
+      exit if clock >= Time.utc(2027,1,3)
+    end
+    run(['work'])
+  RUBY
+  env = {'INNTRACE_DB'=>path,'INNTRACE_PROVIDER'=>'demo','INNTRACE_PROPERTIES'=>file,
+         'INNTRACE_MARKET'=>'nl','INNTRACE_DAILY_REQUESTS'=>'1','INNTRACE_SPACING'=>'0'}
+  out, err, status = Open3.capture3(env,RbConfig.ruby,'-e',worker,chdir: ROOT)
+  check(status.success?,err)
+  wakes = out.scan(/^test wake (\d+)$/).flatten.map(&:to_i)
+  check(wakes == [midnight,midnight+300,midnight+86400],'worker polled during quota or cooldown wait')
+  check(db.sql('SELECT DISTINCT observed FROM observation') == [{'observed'=>midnight+300}],
+    'worker did not resume at the cooldown deadline')
+  check(db.sql('SELECT count(*) AS n FROM stay').first['n'] == 20440+56,'missed midnight planning')
+
+  # With spare quota, wait for the nearest active in-window stay.
+  today = Time.now.utc.to_date
+  now = Time.now.to_i
+  db.plan(keys,'demo/nl/desktop/EUR/one-room',today,now)
+  db.sql("UPDATE quota SET day='',used=0,resume_at=0; UPDATE stay SET due=#{now+172800};")
+  expected = [now+120,Time.utc(today.year,today.month,today.day).to_i+86400].min
+  db.sql("UPDATE stay SET due=#{now+120} WHERE arrival='#{today}' AND guests=4 AND nights=2")
+  wake = nil
+  ingest(db,Provider.new('demo','nl'),1,0,10) { |at,reason| wake=[at,reason] }
+  check(wake == [expected,'no stays due'],'idle worker missed the nearest stay or planning boundary')
+end
+Dir.mktmpdir do |dir|
+  path = File.join(dir,'outage.sqlite3')
+  db = Store.new(path)
+  start = Time.utc(2027,1,1,12)
+  db.plan({'alder'=>'1'},'demo',start.to_date,start.to_i)
+  # Retry each time with a fresh itinerary and store connection.
+  now = start.to_i
+  [60,120,240,480,960,1920,3600,3600].each do |expected|
+    db = Store.new(path)
+    batch = db.batch(start.to_date,now,1)
+    check(batch.first['failures'].zero?, 'expected a different itinerary')
+    delay = db.retry_batch(batch,now,shared: true,retry_after: 0)
+    check(delay == expected && db.sql('SELECT resume_at FROM quota').first['resume_at'] == now+expected,
+      'provider backoff lost across batches or restarts')
+    now += delay
+  end
+  batch = db.batch(start.to_date,now,1)
+  check(db.retry_batch(batch,now,shared: true,retry_after: 7200) == 7200,'Retry-After truncated to local cap')
+  now += 7200
+  db.record(db.batch(start.to_date,now,1),{'1'=>nil},now)
+  check(db.sql('SELECT * FROM provider_backoff').empty?, 'successful no-offer response did not reset backoff')
+  batch = db.batch(start.to_date,now,1)
+  delay = db.retry_batch(batch,now,shared: false,retry_after: 0)
+  check(delay == 60 && db.sql('SELECT resume_at FROM quota').first['resume_at'] == now,
+    'itinerary failure blocked other stays')
+  check(db.retry_batch(db.batch(start.to_date,now,1),now,shared: true,retry_after: 0) == 60,
+    'next outage inherited old backoff')
+end
+check(Provider.shared_failure?(Net::OpenTimeout.new), 'connection timeout should trigger a provider wait')
+check(Provider.shared_failure?(Provider::HTTPError.new(Net::HTTPBadGateway.new('1.1','502','bad gateway'))),
+  'upstream server failure should trigger a provider wait')
+check(!Provider.shared_failure?(Provider::HTTPError.new(Net::HTTPBadRequest.new('1.1','400','bad request'))),
+  'bad itinerary incorrectly classified as an outage')
 puts 'All checks passed'
