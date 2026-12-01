@@ -1,4 +1,12 @@
 {
   "demo-alder": "1001",
-  "demo-birch": "1002"
+  "demo-birch": "1002",
+  "demo-cedar": "1003",
+  "demo-dogwood": "1004",
+  "demo-elm": "1005",
+  "demo-fir": "1006",
+  "demo-hazel": "1007",
+  "demo-holly": "1008",
+  "demo-juniper": "1009",
+  "demo-maple": "1010"
 }

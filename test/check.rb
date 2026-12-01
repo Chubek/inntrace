@@ -6,6 +6,23 @@ def check(condition, message)
 end
 
 Dir.mktmpdir do |dir|
+  example = JSON.parse(File.read(File.join(ROOT,'properties.example.json')))
+  check(example.is_a?(Hash) && example.size == 10 &&
+        example.keys.all? { |key| key.start_with?('demo-') } &&
+        example.values.all? { |id| id.is_a?(String) && id.match?(/\A[1-9]\d*\z/) } &&
+        example.values.uniq.size == 10,
+        'demo preset must contain ten distinct synthetic listing IDs')
+  db = Store.new(File.join(dir,'example.sqlite3'))
+  date = Date.new(2027,1,1)
+  now = Time.utc(2027,1,1).to_i
+  check(db.plan(example,'demo/nl/desktop/EUR/one-room',date,now) ==
+        10 * Store::WINDOW_DAYS * Store::COMBINATIONS, 'expanded demo preset planning')
+  jobs = db.batch(date,now,10)
+  check(jobs.size == 10 && jobs.map { |job| job.values_at('arrival','guests','nights') }.uniq.size == 1,
+        'expanded demo preset should share one itinerary per request')
+end
+
+Dir.mktmpdir do |dir|
   path = File.join(dir,'trace.sqlite3')
   db = Store.new(path)
   date = Date.new(2026,12,1)
