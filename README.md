@@ -12,6 +12,7 @@ ruby inntrace.rb plan
 ruby inntrace.rb ingest 4
 ruby inntrace.rb status
 today=$(date -u +%F)
+ruby inntrace.rb history demo-alder "$today" 4 2
 ruby inntrace.rb query "$today" "$today" 4 2 demo-alder demo-birch
 ```
 
@@ -57,6 +58,8 @@ Run `ruby inntrace.rb status` during collection to see coverage for each active 
 ## Storage and analysis
 
 The property table preserves listing identity. Each stay row identifies a property, arrival, adult count and length. Every successful refresh appends an observation with a UTC timestamp and integer EUR cents. A null total records a completed search with no matching offer. A failed request reschedules work without changing the last observation. Quote storage and rescheduling commit together.
+
+Use `ruby inntrace.rb history PROPERTY ARRIVAL GUESTS NIGHTS` to trace a single stay, including arrivals in the past and properties removed from the preset. Each JSON row groups consecutive successful checks that returned the same whole-stay EUR total or no offer. It gives the first and last times that result was observed and the number of confirming checks. The change in EUR compares consecutive priced results. A transition through no offer has a null change. An empty array means the selected stay has no recorded observations. Reading history uses no provider quota.
 
 The price_changes view gives the initial observation and every change in amount or availability, including the previous amount and timestamp. Select a single stay to compare repeated observations, or hold arrival and guests constant to compare lengths. For a multi-night quote, total divided by nights is an average. One-night searches provide the directly observed nightly price.
 

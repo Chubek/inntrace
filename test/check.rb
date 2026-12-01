@@ -252,4 +252,32 @@ check(Provider.shared_failure?(Provider::HTTPError.new(Net::HTTPBadGateway.new('
   'upstream server failure should trigger a provider wait')
 check(!Provider.shared_failure?(Provider::HTTPError.new(Net::HTTPBadRequest.new('1.1','400','bad request'))),
   'bad itinerary incorrectly classified as an outage')
+Dir.mktmpdir do |dir|
+  path = File.join(dir,'history.sqlite3')
+  db = Store.new(path)
+  date = Date.new(2026,1,1)
+  start = Time.utc(2026,1,1).to_i
+  key = "Ada's Inn"
+  db.plan({key=>'1','birch'=>'2'},'demo',date,start)
+  batch = db.batch(date,start,10)
+  [nil,nil,20000,20000,19525,nil,19525,19525].each_with_index do |cents,i|
+    db.record(batch,{'1'=>cents,'2'=>55500},start+i)
+  end
+  db.plan({'birch'=>'2'},'demo',date+1,start+86400)
+  env = {'INNTRACE_DB'=>path}
+  cli = [RbConfig.ruby,File.join(ROOT,'inntrace.rb'),'history',key,date.iso8601]
+  out, err, status = Open3.capture3(env,*cli,'4','2')
+  check(status.success?,err)
+  rows = JSON.parse(out)
+  expected = [
+    ['no_offer',nil,nil,2], ['priced',200.0,nil,2], ['priced',195.25,-4.75,1],
+    ['no_offer',nil,nil,1], ['priced',195.25,nil,2]
+  ]
+  check(rows.map { |r| r.values_at('availability','total_eur','change_eur','checks') } == expected,
+    'history mixed stays, lost an availability transition, or counted repeated quotes incorrectly')
+  check(rows.last.values_at('first_seen_utc','last_confirmed_utc') ==
+    ['2026-01-01 00:00:06','2026-01-01 00:00:07'],'incorrect confirmation times')
+  out, err, status = Open3.capture3(env,*cli,'3','2')
+  check(status.success? && JSON.parse(out) == [],"unobserved stay history: #{err}")
+end
 puts 'All checks passed'
