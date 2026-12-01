@@ -41,17 +41,17 @@ def ingest(db, provider, limit, spacing, budget, planned_day: nil)
     # Reserve the request before network I/O so a crash still consumes quota.
     # Round up the persisted deadline so a partial second cannot shorten spacing.
     resume_at = spacing.positive? ? (start + spacing).ceil.to_i : start.to_i
-    db.sql("BEGIN; UPDATE quota SET day=#{db.literal(today)},used=#{used+1},resume_at=#{resume_at};
+    db.sql("BEGIN IMMEDIATE; UPDATE quota SET day=#{db.literal(today)},used=#{used+1},resume_at=#{resume_at};
             UPDATE rotation SET turn=(turn+1)%4; COMMIT;")
     begin
       prices = provider.fetch(batch)
+      db.record(batch, prices, Time.now.to_i)
     rescue StandardError => e
       retry_after = e.is_a?(Provider::HTTPError) ? e.delay.to_i : 0
       delay = db.retry_batch(batch, Time.now.to_i, shared: Provider.shared_failure?(e), retry_after: retry_after)
       warn "Quote failed (#{e.class}#{": HTTP #{e.code}" if e.is_a?(Provider::HTTPError)}), retry after #{delay}s"
       return false
     end
-    db.record(batch, prices, Time.now.to_i)
     puts "Observed #{batch.size} stays for #{batch.first['arrival']}, #{batch.first['guests']} guests, #{batch.first['nights']} nights"
     if spacing.positive? && index + 1 < limit && used + 1 < budget
       remaining = Time.at([resume_at, midnight].min) - Time.now
@@ -63,8 +63,8 @@ end
 
 def run(args)
   command = args.shift
-  unless %w[plan ingest work status history query nightly changes presets providers tripadvisor].include?(command)
-    abort 'Usage: ruby inntrace.rb plan | ingest [requests] | work | status | history PROPERTY ARRIVAL GUESTS NIGHTS | query FROM THROUGH GUESTS NIGHTS PROPERTY... | nightly FROM THROUGH GUESTS PROPERTY... | changes PROPERTY ARRIVAL GUESTS NIGHTS | presets | providers | tripadvisor LOCATION_ID'
+  unless %w[plan ingest work status history query nightly changes presets audit providers tripadvisor].include?(command)
+    abort 'Usage: ruby inntrace.rb plan | ingest [requests] | work | status | history PROPERTY ARRIVAL GUESTS NIGHTS | query FROM THROUGH GUESTS NIGHTS PROPERTY... | nightly FROM THROUGH GUESTS PROPERTY... | changes PROPERTY ARRIVAL GUESTS NIGHTS | presets | audit | providers | tripadvisor LOCATION_ID'
   end
   if command == 'providers'
     puts JSON.pretty_generate(Provider.supported)
@@ -81,13 +81,18 @@ def run(args)
   end
   name = ENV.fetch('INNTRACE_PROVIDER','demo')
   path = File.expand_path(ENV.fetch('INNTRACE_DB', File.join(ROOT,"#{name}.sqlite3")))
-  if %w[query status history nightly changes presets].include?(command)
+  if %w[query status history nightly changes presets audit].include?(command)
     raise 'Database does not exist' unless File.file?(path)
     db = Store.new(path, readonly: true)
   end
   if command == 'status'
     time = Time.now.utc
     puts JSON.pretty_generate(db.coverage(time.to_date, time.to_i))
+    return
+  end
+  if command == 'audit'
+    time = Time.now.utc
+    puts JSON.pretty_generate(db.audit(time.to_date, time.to_i))
     return
   end
   if command == 'history'
@@ -127,7 +132,7 @@ def run(args)
     return
   end
   if command == 'presets'
-    puts JSON.pretty_generate(db.presets)
+    puts JSON.pretty_generate(db.presets(Time.now.utc.to_date))
     return
   end
   limit = bounded(args.fetch(0,'1'),1..1_000_000)

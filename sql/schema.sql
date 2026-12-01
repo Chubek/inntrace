@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS stay (
   id INTEGER PRIMARY KEY, property_id TEXT NOT NULL REFERENCES property,
   arrival TEXT NOT NULL, guests INTEGER NOT NULL CHECK(guests BETWEEN 1 AND 8),
   nights INTEGER NOT NULL CHECK(nights BETWEEN 1 AND 7),
-  due INTEGER NOT NULL, interval_hours INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
+  due INTEGER NOT NULL, interval_hours REAL NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
   UNIQUE(property_id, arrival, guests, nights)
 );
 CREATE INDEX IF NOT EXISTS stay_due ON stay(due, arrival, interval_hours);
@@ -52,18 +52,22 @@ CREATE TABLE IF NOT EXISTS rotation (
 INSERT OR IGNORE INTO rotation VALUES(1,0);
 -- Earliest instant at which the quote is old enough under the cadence then in effect.
 -- A shorter interval can apply only after the corresponding arrival window opens.
-CREATE VIEW IF NOT EXISTS refresh_schedule AS
+-- Drop and recreate this view on every writable open so a populated database also
+-- receives cadence fixes. Stored interval_hours values may be fractional (1.15
+-- times a guest interval); round once to whole seconds before integer arithmetic.
+DROP VIEW IF EXISTS refresh_schedule;
+CREATE VIEW refresh_schedule AS
 WITH latest AS (
   SELECT s.id AS stay_id, CAST(strftime('%s',s.arrival) AS INTEGER) AS arrival_utc,
-    s.interval_hours * 3600 AS base_seconds, o.observed
+    CAST(round(s.interval_hours * 3600) AS INTEGER) AS base_seconds, o.observed
   FROM stay s JOIN observation o ON o.stay_id=s.id AND o.observed=(
     SELECT max(h.observed) FROM observation h WHERE h.stay_id=s.id
   )
 )
 SELECT stay_id, min(
-  observed + CAST(14 * base_seconds AS INTEGER),
-  max(arrival_utc - 90*86400, observed + CAST(7 * base_seconds AS INTEGER)),
-  max(arrival_utc - 30*86400, observed + CAST(3 * base_seconds AS INTEGER)),
-  max(arrival_utc -  7*86400, observed + CAST(base_seconds AS INTEGER))
+  observed + 14 * base_seconds,
+  max(arrival_utc - 90*86400, observed + 7 * base_seconds),
+  max(arrival_utc - 30*86400, observed + 3 * base_seconds),
+  max(arrival_utc -  7*86400, observed + base_seconds)
 ) AS due
 FROM latest;

@@ -143,15 +143,18 @@ Dir.mktmpdir do |dir|
   keys = {'alder'=>'1'}
   db.plan(keys,'demo',date,noon)
 
-  # Check each boundary from noon UTC, including a no-offer and a long interval
-  # that crosses two boundaries before it first becomes due.
+  # Check each boundary from noon UTC, including a no-offer, fractional-hour
+  # one-night factors, and a long interval that crosses two boundaries.
   cases = [
     [180, 4, 2, 14*86400],
     [91, 4, 2, 7*86400],
     [31, 4, 2, 3*86400],
     [8, 4, 2, 86400],
     [7, 4, 2, 86400],
-    [91, 7, 7, 61*86400 - 43200]
+    [91, 7, 7, 61*86400 - 43200],
+    [8, 1, 1, 198_720],
+    [180, 1, 1, 198_720 * 14],
+    [8, 2, 1, 124_200]
   ]
   cases.each do |lead, guests, nights, elapsed|
     job = db.sql("SELECT id,arrival,'1' AS listing FROM stay WHERE arrival='#{date+lead}'
@@ -171,6 +174,17 @@ Dir.mktmpdir do |dir|
                         AND guests=4 AND nights=2 ORDER BY arrival")
   check(rows.map { |r| r.values_at('due','failures') } == [[due,1],[noon+86400,0]],
     'rollover failed to repair legacy deadlines or disturbed retry backoff')
+
+  # A populated database may carry an older view; reopening must reinstall the
+  # current whole-second cadence. This stay uses a fractional-hour factor.
+  db.sql("DROP VIEW refresh_schedule; CREATE VIEW refresh_schedule AS
+          SELECT id AS stay_id, 0 AS due FROM stay;")
+  fixed = Store.new(path)
+  job = fixed.sql("SELECT id,arrival,'1' AS listing FROM stay WHERE arrival='#{date+8}'
+                   AND guests=3 AND nights=1").fetch(0)
+  fixed.record([job],{'1'=>nil},noon)
+  actual = fixed.sql("SELECT due FROM stay WHERE id=#{job['id']}").first['due']
+  check(actual == noon+173_880,'stale refresh view survived a writable reopen')
 end
 Dir.mktmpdir do |dir|
   db = Store.new(File.join(dir,'planning.sqlite3'))
@@ -434,23 +448,25 @@ Dir.mktmpdir do |dir|
 end
 Dir.mktmpdir do |dir|
   db = Store.new(File.join(dir,'presets.sqlite3'))
-  # presets.sql counts over SQLite's own current UTC day, so plan from today.
-  date = Time.now.utc.to_date
-  now = Time.now.to_i
+  # The report uses the caller's UTC window, not SQLite's own clock.
+  date = Date.new(2026,12,1)
+  now = Time.utc(2026,12,1).to_i
   db.plan({'alder'=>'1','birch'=>'2'},'demo',date,now)
-  by_id = db.presets.to_h { |r| [r['id'],r] }
+  by_id = db.presets(date).to_h { |r| [r['id'],r] }
   check(by_id['alder'].values_at('listing','active','planned','observed') == ['1',1,20440,0] &&
         by_id['birch'].values_at('listing','active','planned','observed') == ['2',1,20440,0],
     'presets did not list configured properties with their full plans')
+  check(db.presets(date+365).all? { |r| r['planned'] == 0 && r['observed'] == 0 },
+    'presets used SQLite now instead of the supplied UTC window')
   job = db.sql("SELECT s.id,p.listing FROM stay s JOIN property p ON p.id=s.property_id
                 WHERE s.arrival='#{date.iso8601}' AND s.guests=1 AND s.nights=1 AND p.listing='1'").first
   db.record([job],{'1'=>9500},now)
-  by_id = db.presets.to_h { |r| [r['id'],r] }
+  by_id = db.presets(date).to_h { |r| [r['id'],r] }
   check(by_id['alder'].values_at('planned','observed') == [20440,1] &&
         by_id['birch'].values_at('planned','observed') == [20440,0],
     'presets observed count did not track a recorded observation')
   db.plan({'birch'=>'2'},'demo',date+1,now+86400)
-  by_id = db.presets.to_h { |r| [r['id'],r] }
+  by_id = db.presets(date).to_h { |r| [r['id'],r] }
   check(by_id['alder']['active'] == 0 && by_id['birch']['active'] == 1,
     'presets active flags did not follow replanning')
 end
@@ -536,6 +552,8 @@ Dir.mktmpdir do |dir|
   check(reopened.sql("SELECT total_cents FROM observation WHERE stay_id=#{job['id']}").first['total_cents'] == 12345,
     'reopen lost a recorded observation')
   check(reopened.sql('SELECT count(*) AS n FROM stay').first['n'] == 20440,'reopen lost planned stays')
+  check(File.read(File.join(ROOT,'sql/schema.sql')).include?("PRAGMA user_version = #{Store::SCHEMA_VERSION};"),
+    'schema.sql and Store::SCHEMA_VERSION disagree')
 end
 Dir.mktmpdir do |dir|
   path = File.join(dir,'cli.sqlite3')
@@ -558,6 +576,8 @@ Dir.mktmpdir do |dir|
   out, err, status = Open3.capture3(env, *cli, 'presets')
   check(status.success?, "presets command: #{err}")
   check(JSON.parse(out).map { |r| r.values_at('id','active') } == [['demo-alder',1],['demo-birch',1]], 'presets ids')
+  out, err, status = Open3.capture3(env, *cli, 'audit')
+  check(status.success? && JSON.parse(out)['schema_version'] == Store::SCHEMA_VERSION, "audit command: #{err}")
   out, err, status = Open3.capture3(env, *cli, 'nightly', date.iso8601, date.iso8601, '4', 'demo-alder', 'demo-birch')
   check(status.success?, "nightly command: #{err}")
   check(JSON.parse(out).map { |r| r.values_at('property_id','total_cents') } ==
@@ -568,5 +588,88 @@ Dir.mktmpdir do |dir|
     [[12000,nil],[13000,1000],[nil,nil],[13000,nil]], 'changes events')
   out, err, status = Open3.capture3(env, *cli, 'nightly', date.iso8601, date.iso8601, '4')
   check(!status.success? && err.include?('Supply at least one property key'), 'nightly accepted no property')
+end
+Dir.mktmpdir do |dir|
+  path = File.join(dir,'hardening.sqlite3')
+  db = Store.new(path)
+  date = Time.now.utc.to_date
+  now = Time.now.to_i
+  keys = {'alder'=>'1','birch'=>'2'}
+  db.plan(keys,'demo',date,now)
+  before = db.sql('SELECT count(*) AS n FROM stay').first['n']
+  begin
+    db.plan({'alder'=>'1','birch'=>'1'},'demo',date,now)
+    raise 'duplicate listing accepted'
+  rescue RuntimeError => e
+    raise unless e.message.include?('Each listing ID')
+  end
+  begin
+    db.plan(keys,'demo',"#{date.iso8601}'; DROP TABLE stay; --",now)
+    raise 'malformed plan date accepted'
+  rescue Date::Error
+    # Date.iso8601 rejects the injected text before it can reach SQLite.
+  end
+  check(db.sql('SELECT count(*) AS n FROM stay').first['n'] == before,'invalid plan changed the queue')
+  first = db.batch(date,now,1).first
+  db.record([first],{first['listing']=>10000},now)
+  begin
+    db.record([first],{first['listing']=>10000.5},now)
+    raise 'fractional cents accepted'
+  rescue RuntimeError => e
+    raise unless e.message == 'Invalid stay price'
+  end
+  check(db.sql("SELECT count(*) AS n FROM observation WHERE stay_id=#{first['id']}").first['n'] == 1,
+    'fractional cents wrote an observation')
+  db.record([first],{first['listing']=>11000},now)
+  rows = db.sql("SELECT observed,total_cents FROM observation WHERE stay_id=#{first['id']} ORDER BY observed")
+  check(rows.map { |r| r.values_at('observed','total_cents') } == [[now,10000],[now+1,11000]],
+    'same-second refresh overwrote or lost an observation')
+  chosen = db.sql("SELECT s.id,p.listing FROM stay s JOIN property p ON p.id=s.property_id
+                   WHERE s.arrival=#{db.literal(date+1)} AND s.guests=1 AND s.nights=1
+                     AND p.listing='1'").first
+  db.record([chosen],{chosen['listing']=>9000},now-10)
+  db.sql("UPDATE stay SET due=0 WHERE id=#{chosen['id']}")
+  provider = Provider.new('demo','nl')
+  provider.define_singleton_method(:fetch) { |_| {chosen['listing']=>9000.5} }
+  check(!ingest(db,provider,1,0,10),'malformed provider result accepted')
+  quotes = db.sql("SELECT total_cents FROM observation WHERE stay_id=#{chosen['id']} ORDER BY observed")
+  check(quotes == [{'total_cents'=>9000}],'malformed provider result changed the last quote')
+  check(db.sql("SELECT failures FROM stay WHERE id=#{chosen['id']}").first['failures'] == 1,
+    'malformed provider result did not schedule a retry')
+  check(db.sql('SELECT used FROM quota').first['used'] == 1,'malformed provider result did not consume quota')
+end
+Dir.mktmpdir do |dir|
+  path = File.join(dir,'audit.sqlite3')
+  db = Store.new(path)
+  date = Date.new(2027,4,1)
+  now = Time.utc(2027,4,1).to_i
+  db.plan({'alder'=>'1','birch'=>'2'},'demo/nl/desktop/EUR/one-room',date,now)
+  job = db.batch(date,now,1).first
+  db.record([job],{job['listing']=>10000},now)
+  clean = db.audit(date,now)
+  check(clean['ok'] && clean['issues'].empty?,'clean audit reported an issue')
+  check(clean['schema_version'] == Store::SCHEMA_VERSION &&
+        clean['counts']['planned_stays'] == 40880 &&
+        clean['counts']['observations'] == 1 &&
+        clean['counts']['incomplete_arrivals'] == 0,'audit summary omitted collection state')
+  victim = db.sql("SELECT s.id FROM stay s WHERE s.property_id='alder'
+                   AND s.arrival=#{db.literal(date)} AND s.guests=1 AND s.nights=1").first
+  db.sql("DELETE FROM stay WHERE id=#{victim['id']}")
+  damaged = db.audit(date,now)
+  check(!damaged['ok'] && damaged['counts']['incomplete_arrivals'] == 1 &&
+        damaged['issues'].any? { |text| text.include?('missing') },'audit missed a missing stay combination')
+  # An orphan observation is visible even if foreign keys were disabled when it was written.
+  db.sql("PRAGMA foreign_keys=OFF; INSERT INTO observation(stay_id,observed,total_cents)
+          VALUES(999999,#{now+1},5000);")
+  orphaned = db.audit(date,now)
+  check(orphaned['counts']['orphan_observations'] == 1 && orphaned['foreign_key_violations'] >= 1,
+    'audit missed an orphan observation')
+  env = {'INNTRACE_DB'=>path,'INNTRACE_PROVIDER'=>'booking',
+         'BOOKING_TOKEN'=>nil,'BOOKING_AFFILIATE_ID'=>nil}
+  out, err, status = Open3.capture3(env,RbConfig.ruby,File.join(ROOT,'inntrace.rb'),'audit')
+  check(status.success?, "audit command: #{err}")
+  report = JSON.parse(out)
+  check(report['schema_version'] == Store::SCHEMA_VERSION && !report['ok'],
+    'audit command lost the database report or required credentials')
 end
 puts 'All checks passed'
