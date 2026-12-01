@@ -14,13 +14,28 @@ def ingest(db, provider, limit, spacing, budget)
     time = Time.now.utc
     now = time.to_i
     today = time.to_date
-    state = db.sql('SELECT * FROM quota').first
+    state = db.sql('SELECT * FROM quota CROSS JOIN rotation').first
     used = state['day'] == today.iso8601 ? state['used'] : 0
-    break if used >= budget || now < state['resume_at']
-    batch = db.batch(today, now, provider.name == 'google' ? 1 : 10)
-    break if batch.empty?
+    midnight = Time.utc(time.year, time.month, time.day).to_i + 86_400
+    if used >= budget
+      yield midnight, 'daily request budget reached' if block_given?
+      break
+    end
+    if now < state['resume_at']
+      yield [state['resume_at'], midnight].min, 'provider cooldown or request spacing' if block_given?
+      break
+    end
+    batch = db.batch(today, now, provider.name == 'google' ? 1 : 10, prefer_refresh: state['turn'] == 3)
+    if batch.empty?
+      if block_given?
+        due = db.next_due(today)
+        yield [due, midnight].compact.min, 'no stays due'
+      end
+      break
+    end
     # Reserve the request before network I/O so a crash still consumes quota.
-    db.sql("UPDATE quota SET day='#{today}',used=#{used+1},resume_at=#{now+spacing}")
+    db.sql("BEGIN; UPDATE quota SET day='#{today}',used=#{used+1},resume_at=#{now+spacing};
+            UPDATE rotation SET turn=(turn+1)%4; COMMIT;")
     begin
       prices = provider.fetch(batch)
     rescue StandardError => e
@@ -43,8 +58,8 @@ end
 
 def run(args)
   command = args.shift
-  unless %w[plan ingest work query tripadvisor].include?(command)
-    abort 'Usage: ruby inntrace.rb plan | ingest [requests] | work | query FROM THROUGH GUESTS NIGHTS PROPERTY... | tripadvisor LOCATION_ID'
+  unless %w[plan ingest work status query tripadvisor].include?(command)
+    abort 'Usage: ruby inntrace.rb plan | ingest [requests] | work | status | query FROM THROUGH GUESTS NIGHTS PROPERTY... | tripadvisor LOCATION_ID'
   end
   if command == 'tripadvisor'
     id = bounded(args.fetch(0), 1..2**63)
@@ -56,14 +71,21 @@ def run(args)
   end
   name = ENV.fetch('INNTRACE_PROVIDER','demo')
   path = File.expand_path(ENV.fetch('INNTRACE_DB', File.join(ROOT,"#{name}.sqlite3")))
+  if %w[query status].include?(command)
+    raise 'Database does not exist' unless File.file?(path)
+    db = Store.new(path, readonly: true)
+  end
+  if command == 'status'
+    time = Time.now.utc
+    puts JSON.pretty_generate(db.coverage(time.to_date, time.to_i))
+    return
+  end
   if command == 'query'
     start, finish = args.shift(2).map { |s| Date.iso8601(s) }
     raise 'Supply an inclusive date range' unless start && finish && start <= finish
     guests = bounded(args.shift, 1..8)
     nights = bounded(args.shift, 1..7)
     raise 'Supply at least one property key' if args.empty?
-    raise 'Database does not exist' unless File.file?(path)
-    db = Store.new(path)
     sql = File.read(File.join(ROOT,'sql/query.sql')) % {start: db.literal(start), finish: db.literal(finish),
       guests: guests, nights: nights, properties: args.map { |id| db.literal(id) }.join(',')}
     puts JSON.pretty_generate(db.sql(sql))
@@ -86,17 +108,25 @@ def run(args)
         if name.start_with?('booking') && !properties.values.all? { |s| s.is_a?(String) && s.match?(/\A[1-9]\d*\z/) }
           raise 'Booking.com listing IDs must be positive decimal strings'
         end
-        db.plan(properties, "#{name}/#{market}/desktop/EUR/one-room", time.to_date, time.to_i)
+        added = db.plan(properties, "#{name}/#{market}/desktop/EUR/one-room", time.to_date, time.to_i)
         planned = time.to_date
-        puts "Planned #{properties.size * 365 * 8 * 7} stays through #{planned+364}"
+        puts "Added #{added} stays. Survey covers #{properties.size * 365 * 8 * 7} stays through #{planned+364}."
       end
       break if command == 'plan'
-      ok = ingest(db, provider, limit, spacing, budget)
-      if command != 'work'
-        exit 1 unless ok
+      if command == 'work'
+        # Return to the planner between requests, including when a request spans midnight.
+        ingest(db, provider, 1, spacing, budget) do |wake_at, reason|
+          break if Time.now.utc.to_date != planned
+          delay = wake_at - Time.now.to_f
+          if delay.positive?
+            puts "Waiting until #{Time.at(wake_at).utc.iso8601} (#{reason})." if delay >= 60
+            sleep delay
+          end
+        end
+      else
+        exit 1 unless ingest(db, provider, limit, spacing, budget)
         break
       end
-      sleep [spacing,1].max
     end
   end
 end

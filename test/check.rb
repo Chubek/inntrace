@@ -73,4 +73,103 @@ Dir.mktmpdir do |dir|
   ingest(restarted,demo,1,0,1)
   check(restarted.sql('SELECT count(*) AS n FROM observation') == before,'error produced an observation')
 end
+Dir.mktmpdir do |dir|
+  path = File.join(dir,'coverage.sqlite3')
+  db = Store.new(path)
+  date = Time.now.utc.to_date
+  now = Time.now.to_i
+  keys = {'alder'=>'1','birch'=>'2'}
+  db.plan(keys,'demo',date,now-7200)
+  first = db.batch(date,now,1,prefer_refresh: true)
+  check(first.size == 1, 'reserved turn must fall back when all stays are unseen')
+  peers = db.batch(date,now,10)
+  db.record(peers,peers.to_h { |job| [job['listing'],job['id'] == first.first['id'] ? nil : 12000] },now-3600)
+  target = first.first.fetch('id')
+  db.sql("UPDATE stay SET due=#{now-1} WHERE id=#{target}")
+  check(db.batch(date,now,1).first['id'] != target,'expected initial survey backlog')
+  check(db.batch(date,now,1,prefer_refresh: true).first['id'] == target,'overdue refresh starved')
+  before = Store.new(path, readonly: true).coverage(date,now)
+  check(before.sum { |r| r['planned'] } == 40880 && before.sum { |r| r['observed'] } == 2 &&
+    before.sum { |r| r['no_offer'] } == 1,'incorrect initial coverage')
+  demo = Provider.new('demo','nl')
+  3.times { ingest(Store.new(path),demo,1,0,4) }
+  check(db.sql("SELECT count(*) AS n FROM observation WHERE stay_id=#{target}").first['n'] == 1,
+    'refresh ran before its reserved turn')
+  ingest(Store.new(path),demo,1,0,4)
+  check(db.sql("SELECT count(*) AS n FROM observation WHERE stay_id=#{target}").first['n'] == 2,
+    'reserved turn lost across restarts')
+  ingest(db,demo,1,0,4)
+  check(db.sql('SELECT used FROM quota').first['used'] == 4,'rotation bypassed budget')
+  # Remove a preset and roll forward. History outside the active window stays in the database.
+  db.plan({'alder'=>'1'},'demo',date+1,now+86400)
+  after = db.coverage(date+1,now+86400)
+  check(after.size == 1 && after.first.values_at('property_id','planned','observed') ==
+    ['alder',20440,0],'inactive or expired stays leaked into coverage')
+end
+Dir.mktmpdir do |dir|
+  path = File.join(dir,'cadence.sqlite3')
+  db = Store.new(path)
+  date = Date.new(2027,1,1)
+  noon = Time.utc(2027,1,1,12).to_i
+  keys = {'alder'=>'1'}
+  db.plan(keys,'demo',date,noon)
+
+  # Check each boundary from noon UTC, including a no-offer and a long interval
+  # that crosses two boundaries before it first becomes due.
+  cases = [
+    [180, 4, 2, 14*86400],
+    [91, 4, 2, 7*86400],
+    [31, 4, 2, 3*86400],
+    [8, 4, 2, 86400],
+    [7, 4, 2, 86400],
+    [91, 7, 7, 61*86400 - 43200]
+  ]
+  cases.each do |lead, guests, nights, elapsed|
+    job = db.sql("SELECT id,arrival,'1' AS listing FROM stay WHERE arrival='#{date+lead}'
+                  AND guests=#{guests} AND nights=#{nights}").fetch(0)
+    db.record([job],{'1'=>nil},noon)
+    actual = db.sql("SELECT due FROM stay WHERE id=#{job['id']}").first['due']
+    check(actual == noon+elapsed,"incorrect refresh for #{lead} days, #{guests} adults, #{nights} nights")
+  end
+
+  # Simulate previously persisted deadlines, including a provider retry.
+  due = noon+100*86400
+  db.sql("UPDATE stay SET due=#{due} WHERE arrival='#{date+8}' AND guests=4 AND nights=2;
+          UPDATE stay SET due=#{due},failures=1 WHERE arrival='#{date+7}' AND guests=4 AND nights=2")
+  restarted = Store.new(path)
+  restarted.plan(keys,'demo',date+1,noon+43200)
+  rows = restarted.sql("SELECT due,failures FROM stay WHERE arrival BETWEEN '#{date+7}' AND '#{date+8}'
+                        AND guests=4 AND nights=2 ORDER BY arrival")
+  check(rows.map { |r| r.values_at('due','failures') } == [[due,1],[noon+86400,0]],
+    'rollover failed to repair legacy deadlines or disturbed retry backoff')
+end
+Dir.mktmpdir do |dir|
+  db = Store.new(File.join(dir,'planning.sqlite3'))
+  date = Date.new(2028,2,28)
+  now = Time.utc(2028,2,28).to_i
+  keys = {'alder'=>'1'}
+  check(db.plan(keys,'demo',date,now) == 20440, 'initial planning count')
+  # A fully planned arrival must never enter the insert path again.
+  db.sql("CREATE TRIGGER protect_complete_day BEFORE INSERT ON stay
+          WHEN NEW.arrival='#{date}' AND NEW.property_id='alder'
+          BEGIN SELECT RAISE(ABORT,'attempted to recreate a complete day'); END;")
+  check(db.plan(keys,'demo',date,now) == 0, 'same-day restart count')
+
+  # Restore an interior gap in a leap-day schedule alongside a previously observed stay.
+  tomorrow = date+1
+  job = db.sql("SELECT id,arrival,'1' AS listing FROM stay WHERE arrival='#{tomorrow}'
+                AND guests=4 AND nights=2").first
+  db.record([job],{'1'=>12345},now)
+  retry_at = now+3600
+  db.sql("UPDATE stay SET due=#{retry_at}, failures=1 WHERE id=#{job['id']};
+          DELETE FROM stay WHERE arrival='#{tomorrow}' AND guests=8 AND nights=7;")
+  check(db.plan(keys,'demo',date,now) == 1, 'interior gap repair')
+  saved = db.sql("SELECT due,failures,total_cents FROM stay JOIN observation ON stay.id=stay_id
+                  WHERE stay.id=#{job['id']}").first
+  check(saved.values_at('due','failures','total_cents') == [retry_at,1,12345], 'gap repair disturbed history or retry')
+  both = keys.merge('birch'=>'2')
+  check(db.plan(both,'demo',date+3,now+3*86400) == 3*56 + 20440, 'downtime and new property')
+  check(db.plan(keys,'demo',date+4,now+4*86400) == 56, 'inactive listing extended')
+  check(db.plan(both,'demo',date+4,now+4*86400) == 56, 'reactivation missed a date')
+end
 puts 'All checks passed'

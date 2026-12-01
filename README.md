@@ -10,6 +10,7 @@ Use Ruby 3.1+ and the SQLite 3.35+ command-line program on your PATH. The scaffo
 ruby test/check.rb
 ruby inntrace.rb plan
 ruby inntrace.rb ingest 4
+ruby inntrace.rb status
 today=$(date -u +%F)
 ruby inntrace.rb query "$today" "$today" 4 2 demo-alder demo-birch
 ```
@@ -45,11 +46,13 @@ ruby inntrace.rb work
 
 ## Refresh policy and coverage
 
-Arrivals run from today in UTC through today + 364 days. Checkout can extend beyond that window. The worker adds the new farthest arrival each UTC day and preserves expired stays. All quotes assume adults, one room and EUR. The queue first selects the oldest due time, then the earliest arrival and shortest refresh interval. Equal itineraries can share a Booking.com request.
+Arrivals run from today in UTC through today + 364 days. Checkout can extend beyond that window. The planner checks which arrival dates already have all 56 guest-count and stay-length combinations. After a normal UTC day rollover it adds 56 stays per active property. After downtime it fills missing dates and any gaps within partially planned dates. The command reports how many stays it added. Expired stays remain available for historical analysis. All quotes assume adults, one room and EUR. The queue normally selects the oldest due time, breaking ties by earliest arrival and shortest refresh interval. Every fourth request gives a previously observed stay first choice if its refresh is due. If none qualifies, the worker continues surveying. The rotation survives restarts and UTC day changes. Equal itineraries can share a Booking.com request.
 
-Guest counts 1–8 have base intervals of **48, 30, 42, 24, 72, 36, 96, 60 hours**. Lengths 1–7 multiply those intervals by **1.15, 1, 1.5, 2, 3, 4, 5**. At observation time the worker multiplies again by **1** for arrivals within 7 days, **3** for 8–30, **7** for 31–90, or **14** beyond 90 days. Four adults arriving tomorrow for two nights refresh in 24 hours. The same stay three months out refreshes in 14 days.
+Guest counts 1–8 have base intervals of **48, 30, 42, 24, 72, 36, 96, 60 hours**. Lengths 1–7 multiply those intervals by **1.15, 1, 1.5, 2, 3, 4, 5**. The applicable interval also depends on the time until arrival. Multiply by **1** for arrivals within 7 days, **3** for 8–30, **7** for 31–90, or **14** beyond 90 days. The worker schedules the first instant the quote will be old enough under the interval in effect then. Windows open at midnight UTC. For example, a two-night quote for four adults collected at noon eight days before arrival is due 24 hours later, at noon seven days before arrival. Planning also brings existing future refreshes onto this cadence and preserves pending retries.
 
 The initial survey requires 20,440 itinerary requests for one property. Ten Booking.com properties can share that many requests when their schedules align. At 1,000 requests per day, the initial pass alone requires at least 21 days for a single property. Budget, batch alignment and failed requests determine actual freshness. The worker charges failed attempts against quota, persists backoff, and honors HTTP Retry-After on throttling. Use one database per account allocation or divide shared quota across workers.
+
+Run `ruby inntrace.rb status` during collection to see coverage for each active property in the rolling window. It reports planned, observed, unseen, currently priced, latest no-offer, due, and awaiting-retry stay counts, plus the latest successful observation time. Due and retry counts can overlap. Status and query open the database read-only and use no provider quota.
 
 ## Storage and analysis
 

@@ -28,3 +28,25 @@ WITH history AS (
   FROM observation WINDOW w AS (PARTITION BY stay_id ORDER BY observed)
 )
 SELECT * FROM history WHERE prior_observed IS NULL OR prior_cents IS NOT total_cents;
+-- Persistent position in the four-request scheduling cycle, shared across UTC days.
+CREATE TABLE IF NOT EXISTS rotation (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1), turn INTEGER NOT NULL CHECK(turn BETWEEN 0 AND 3)
+);
+INSERT OR IGNORE INTO rotation VALUES(1,0);
+-- Earliest instant at which the quote is old enough under the cadence then in effect.
+-- A shorter interval can apply only after the corresponding arrival window opens.
+CREATE VIEW IF NOT EXISTS refresh_schedule AS
+WITH latest AS (
+  SELECT s.id AS stay_id, CAST(strftime('%s',s.arrival) AS INTEGER) AS arrival_utc,
+    s.interval_hours * 3600 AS base_seconds, o.observed
+  FROM stay s JOIN observation o ON o.stay_id=s.id AND o.observed=(
+    SELECT max(h.observed) FROM observation h WHERE h.stay_id=s.id
+  )
+)
+SELECT stay_id, min(
+  observed + CAST(14 * base_seconds AS INTEGER),
+  max(arrival_utc - 90*86400, observed + CAST(7 * base_seconds AS INTEGER)),
+  max(arrival_utc - 30*86400, observed + CAST(3 * base_seconds AS INTEGER)),
+  max(arrival_utc -  7*86400, observed + CAST(base_seconds AS INTEGER))
+) AS due
+FROM latest;
