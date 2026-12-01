@@ -377,4 +377,196 @@ Dir.mktmpdir do |dir|
   out, err, status = Open3.capture3(env,*cli,'3','2')
   check(status.success? && JSON.parse(out) == [],"unobserved stay history: #{err}")
 end
+Dir.mktmpdir do |dir|
+  db = Store.new(File.join(dir,'nightly.sqlite3'))
+  date = Date.new(2026,12,1)
+  now = Time.utc(2026,12,1).to_i
+  db.plan({'alder'=>'1','birch'=>'2'},'demo',date,now)
+  arrivals = [date.iso8601,(date+1).iso8601]
+  stays = db.sql("SELECT s.id,s.arrival,p.listing FROM stay s JOIN property p ON p.id=s.property_id
+                  WHERE s.arrival IN ('#{arrivals.join("','")}') AND s.guests=2 AND s.nights=1")
+  job = ->(arrival,listing) { stays.find { |r| r['arrival']==arrival && r['listing']==listing } }
+  # Successive timestamps: the latest one-night observation wins, and a later
+  # no-offer supersedes an earlier price so that property drops out of that arrival.
+  db.record([job.call(date.iso8601,'1')],{'1'=>9000},now)
+  db.record([job.call(date.iso8601,'2')],{'2'=>8000},now)
+  db.record([job.call(date.iso8601,'2')],{'2'=>8500},now+1)
+  db.record([job.call(date.iso8601,'1')],{'1'=>nil},now+2)
+  db.record([job.call((date+1).iso8601,'1')],{'1'=>7000},now)
+  db.record([job.call((date+1).iso8601,'2')],{'2'=>6000},now)
+  db.record([job.call((date+1).iso8601,'2')],{'2'=>nil},now+1)
+  db.record([job.call((date+1).iso8601,'2')],{'2'=>6100},now+2)
+  # A multi-night stay for the same arrival/guests must not leak into nightly.
+  multi = db.sql("SELECT s.id,p.listing FROM stay s JOIN property p ON p.id=s.property_id
+                  WHERE s.arrival='#{date.iso8601}' AND s.guests=2 AND s.nights=2 AND p.listing='1'").first
+  db.record([multi],{'1'=>18000},now)
+  fmt = ->(ts) { Time.at(ts).utc.strftime('%Y-%m-%d %H:%M:%S') }
+  rows = db.nightly(['alder','birch'],date,date+1,2).sort_by { |r| [r['arrival'],r['property_id']] }
+  expected = [
+    ['birch',date.iso8601,8500,fmt.call(now+1)],
+    ['alder',(date+1).iso8601,7000,fmt.call(now)],
+    ['birch',(date+1).iso8601,6100,fmt.call(now+2)]
+  ]
+  check(rows.map { |r| [r['property_id'],r['arrival'],r['total_cents'],r['observed_utc']] } == expected,
+    'nightly did not select the latest priced one-night total, kept a no-offer, or included a multi-night stay')
+end
+Dir.mktmpdir do |dir|
+  db = Store.new(File.join(dir,'changes.sqlite3'))
+  date = Date.new(2026,12,1)
+  now = Time.utc(2026,12,1).to_i
+  db.plan({'alder'=>'1'},'demo',date,now)
+  job = db.sql("SELECT s.id,p.listing FROM stay s JOIN property p ON p.id=s.property_id
+                WHERE s.arrival='#{date.iso8601}' AND s.guests=4 AND s.nights=2 AND p.listing='1'").first
+  [20000,20000,20000,19525,nil,nil,19525,19525].each_with_index do |cents,i|
+    db.record([job],{'1'=>cents},now+i)
+  end
+  fmt = ->(ts) { Time.at(ts).utc.strftime('%Y-%m-%d %H:%M:%S') }
+  rows = db.changes('alder',date,4,2)
+  expected = [
+    [fmt.call(now),nil,20000,nil],
+    [fmt.call(now+3),20000,19525,-475],
+    [fmt.call(now+4),19525,nil,nil],
+    [fmt.call(now+6),nil,19525,nil]
+  ]
+  check(rows.map { |r| [r['observed_utc'],r['prior_cents'],r['total_cents'],r['change_cents']] } == expected,
+    'changes lost a transition, repeated a duplicate price, or miscomputed change_cents')
+  check(db.changes('alder',date,3,2) == [],'changes returned rows for an unobserved stay')
+end
+Dir.mktmpdir do |dir|
+  db = Store.new(File.join(dir,'presets.sqlite3'))
+  # presets.sql counts over SQLite's own current UTC day, so plan from today.
+  date = Time.now.utc.to_date
+  now = Time.now.to_i
+  db.plan({'alder'=>'1','birch'=>'2'},'demo',date,now)
+  by_id = db.presets.to_h { |r| [r['id'],r] }
+  check(by_id['alder'].values_at('listing','active','planned','observed') == ['1',1,20440,0] &&
+        by_id['birch'].values_at('listing','active','planned','observed') == ['2',1,20440,0],
+    'presets did not list configured properties with their full plans')
+  job = db.sql("SELECT s.id,p.listing FROM stay s JOIN property p ON p.id=s.property_id
+                WHERE s.arrival='#{date.iso8601}' AND s.guests=1 AND s.nights=1 AND p.listing='1'").first
+  db.record([job],{'1'=>9500},now)
+  by_id = db.presets.to_h { |r| [r['id'],r] }
+  check(by_id['alder'].values_at('planned','observed') == [20440,1] &&
+        by_id['birch'].values_at('planned','observed') == [20440,0],
+    'presets observed count did not track a recorded observation')
+  db.plan({'birch'=>'2'},'demo',date+1,now+86400)
+  by_id = db.presets.to_h { |r| [r['id'],r] }
+  check(by_id['alder']['active'] == 0 && by_id['birch']['active'] == 1,
+    'presets active flags did not follow replanning')
+end
+Dir.mktmpdir do |dir|
+  check(Provider.supported.frozen? && Provider.supported == %w[demo booking booking-sandbox google],
+    'Provider.supported is not the frozen provider list')
+  check(Provider.new('demo','nl').credentials?,'demo provider should always report credentials')
+  saved = {'BOOKING_TOKEN'=>ENV['BOOKING_TOKEN'],'BOOKING_AFFILIATE_ID'=>ENV['BOOKING_AFFILIATE_ID']}
+  begin
+    ENV['BOOKING_TOKEN'] = 'secret-token-value'
+    ENV['BOOKING_AFFILIATE_ID'] = ''
+    info = Provider.new('booking','nl').describe
+    check(info['name'] == 'booking' && info['market'] == 'nl' && info.key?('credentials'),
+      'Provider#describe missing name, market or credentials')
+    creds = info['credentials']
+    check(creds['BOOKING_TOKEN'] == true && creds['BOOKING_AFFILIATE_ID'] == false,
+      'Provider#describe did not report token presence and affiliate absence')
+    check(!JSON.generate(info).include?('secret-token-value'),'Provider#describe leaked a credential value')
+    check(!Provider.new('booking','nl').credentials?,'booking without an affiliate id reported ready')
+    ENV['BOOKING_AFFILIATE_ID'] = 'aff-id'
+    check(Provider.new('booking','nl').credentials?,'booking with both credentials reported unready')
+  ensure
+    saved.each { |k,v| v.nil? ? ENV.delete(k) : ENV[k] = v }
+  end
+end
+Dir.mktmpdir do |dir|
+  provider = Provider.new('demo','nl')
+  payload = {'data'=>[{'id'=>1,'currency'=>'EUR','price'=>{'total'=>123.45}}]}
+  gzipped = Zlib.gzip(JSON.generate(payload))
+  current = nil
+  original_start = Net::HTTP.method(:start)
+  Net::HTTP.define_singleton_method(:start) do |*_args,&block|
+    http = Object.new
+    http.define_singleton_method(:request) { |_req| current }
+    block.call(http)
+  end
+  begin
+    gzip_response = Net::HTTPOK.new('1.1','200','OK')
+    gzip_response['Content-Encoding'] = 'gzip'
+    gzip_response.instance_variable_set(:@read, true)
+    gzip_response.instance_variable_set(:@body, gzipped)
+    current = gzip_response
+    uri = URI('https://example.test/search')
+    decoded = provider.request(uri,Net::HTTP::Get.new(uri))
+    check(decoded == JSON.parse(JSON.generate(payload),decimal_class: BigDecimal),
+      'gzip response body was not decoded to the JSON payload')
+    empty = Net::HTTPOK.new('1.1','200','OK')
+    empty.instance_variable_set(:@read, true)
+    empty.instance_variable_set(:@body, '')
+    current = empty
+    begin
+      provider.request(uri,Net::HTTP::Get.new(uri))
+      raise 'empty response body accepted'
+    rescue RuntimeError => e
+      raise unless e.message == 'Provider returned a non-JSON response'
+    end
+    junk = Net::HTTPOK.new('1.1','200','OK')
+    junk.instance_variable_set(:@read, true)
+    junk.instance_variable_set(:@body, 'not json')
+    current = junk
+    begin
+      provider.request(uri,Net::HTTP::Get.new(uri))
+      raise 'non-JSON response body accepted'
+    rescue RuntimeError => e
+      raise unless e.message == 'Provider returned a non-JSON response'
+    end
+  ensure
+    Net::HTTP.define_singleton_method(:start) { |*args,&block| original_start.call(*args,&block) }
+  end
+end
+Dir.mktmpdir do |dir|
+  path = File.join(dir,'migrate.sqlite3')
+  db = Store.new(path)
+  date = Date.new(2026,12,1)
+  now = Time.utc(2026,12,1).to_i
+  db.plan({'alder'=>'1'},'demo',date,now)
+  job = db.sql("SELECT s.id,p.listing FROM stay s JOIN property p ON p.id=s.property_id
+                WHERE s.arrival='#{date.iso8601}' AND s.guests=4 AND s.nights=2 AND p.listing='1'").first
+  db.record([job],{'1'=>12345},now)
+  reopened = Store.new(path)
+  check(reopened.sql('PRAGMA user_version').first['user_version'] > 0,
+    'schema user_version was not stamped on a populated database')
+  check(reopened.sql("SELECT total_cents FROM observation WHERE stay_id=#{job['id']}").first['total_cents'] == 12345,
+    'reopen lost a recorded observation')
+  check(reopened.sql('SELECT count(*) AS n FROM stay').first['n'] == 20440,'reopen lost planned stays')
+end
+Dir.mktmpdir do |dir|
+  path = File.join(dir,'cli.sqlite3')
+  db = Store.new(path)
+  date = Date.new(2026,12,1)
+  now = Time.utc(2026,12,1).to_i
+  db.plan({'demo-alder'=>'1','demo-birch'=>'2'},'demo/nl/desktop/EUR/one-room',date,now)
+  nights1 = db.sql("SELECT s.id,p.listing,s.arrival,s.guests,s.nights,s.failures
+                    FROM stay s JOIN property p ON p.id=s.property_id
+                    WHERE s.arrival='#{date}' AND s.guests=4 AND s.nights=1")
+  alder = nights1.find { |j| j['listing'] == '1' }
+  birch = nights1.find { |j| j['listing'] == '2' }
+  [12000,12000,13000,nil,13000].each_with_index { |cents, i| db.record([alder],{'1'=>cents},now+i) }
+  db.record([birch],{'2'=>9900},now)
+
+  env = {'INNTRACE_DB'=>path}
+  cli = [RbConfig.ruby, File.join(ROOT,'inntrace.rb')]
+  out, err, status = Open3.capture3(env, *cli, 'providers')
+  check(status.success? && JSON.parse(out) == %w[demo booking booking-sandbox google], "providers command: #{err}")
+  out, err, status = Open3.capture3(env, *cli, 'presets')
+  check(status.success?, "presets command: #{err}")
+  check(JSON.parse(out).map { |r| r.values_at('id','active') } == [['demo-alder',1],['demo-birch',1]], 'presets ids')
+  out, err, status = Open3.capture3(env, *cli, 'nightly', date.iso8601, date.iso8601, '4', 'demo-alder', 'demo-birch')
+  check(status.success?, "nightly command: #{err}")
+  check(JSON.parse(out).map { |r| r.values_at('property_id','total_cents') } ==
+    [['demo-alder',13000],['demo-birch',9900]], 'nightly latest one-night totals')
+  out, err, status = Open3.capture3(env, *cli, 'changes', 'demo-alder', date.iso8601, '4', '1')
+  check(status.success?, "changes command: #{err}")
+  check(JSON.parse(out).map { |r| r.values_at('total_cents','change_cents') } ==
+    [[12000,nil],[13000,1000],[nil,nil],[13000,nil]], 'changes events')
+  out, err, status = Open3.capture3(env, *cli, 'nightly', date.iso8601, date.iso8601, '4')
+  check(!status.success? && err.include?('Supply at least one property key'), 'nightly accepted no property')
+end
 puts 'All checks passed'

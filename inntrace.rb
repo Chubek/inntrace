@@ -63,8 +63,12 @@ end
 
 def run(args)
   command = args.shift
-  unless %w[plan ingest work status history query tripadvisor].include?(command)
-    abort 'Usage: ruby inntrace.rb plan | ingest [requests] | work | status | history PROPERTY ARRIVAL GUESTS NIGHTS | query FROM THROUGH GUESTS NIGHTS PROPERTY... | tripadvisor LOCATION_ID'
+  unless %w[plan ingest work status history query nightly changes presets providers tripadvisor].include?(command)
+    abort 'Usage: ruby inntrace.rb plan | ingest [requests] | work | status | history PROPERTY ARRIVAL GUESTS NIGHTS | query FROM THROUGH GUESTS NIGHTS PROPERTY... | nightly FROM THROUGH GUESTS PROPERTY... | changes PROPERTY ARRIVAL GUESTS NIGHTS | presets | providers | tripadvisor LOCATION_ID'
+  end
+  if command == 'providers'
+    puts JSON.pretty_generate(Provider.supported)
+    return
   end
   if command == 'tripadvisor'
     raise 'Usage: tripadvisor LOCATION_ID' unless args.size >= 1
@@ -77,7 +81,7 @@ def run(args)
   end
   name = ENV.fetch('INNTRACE_PROVIDER','demo')
   path = File.expand_path(ENV.fetch('INNTRACE_DB', File.join(ROOT,"#{name}.sqlite3")))
-  if %w[query status history].include?(command)
+  if %w[query status history nightly changes presets].include?(command)
     raise 'Database does not exist' unless File.file?(path)
     db = Store.new(path, readonly: true)
   end
@@ -105,6 +109,25 @@ def run(args)
     sql = File.read(File.join(ROOT,'sql/query.sql')) % {start: db.literal(start), finish: db.literal(finish),
       guests: guests, nights: nights, properties: args.map { |id| db.literal(id) }.join(',')}
     puts JSON.pretty_generate(db.sql(sql))
+    return
+  end
+  if command == 'nightly'
+    start, finish = args.shift(2).map { |s| Date.iso8601(s) }
+    raise 'Supply an inclusive date range' unless start && finish && start <= finish
+    guests = bounded(args.shift, 1..8)
+    raise 'Supply at least one property key' if args.empty?
+    puts JSON.pretty_generate(db.nightly(args, start, finish, guests))
+    return
+  end
+  if command == 'changes'
+    raise 'Usage: changes PROPERTY ARRIVAL GUESTS NIGHTS' unless args.size == 4
+    property, arrival, guests, nights = args
+    puts JSON.pretty_generate(db.changes(property, Date.iso8601(arrival),
+      bounded(guests, 1..8), bounded(nights, 1..7)))
+    return
+  end
+  if command == 'presets'
+    puts JSON.pretty_generate(db.presets)
     return
   end
   limit = bounded(args.fetch(0,'1'),1..1_000_000)

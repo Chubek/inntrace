@@ -129,4 +129,24 @@ class Store
     end
     sql("BEGIN IMMEDIATE; #{updates.join("\n")} DELETE FROM provider_backoff; COMMIT;")
   end
+
+  def nightly(properties, from, through, guests)
+    statement = File.read(File.join(__dir__, '../sql/nightly.sql'))
+    sql(statement % {
+      properties: properties.map { |id| literal(id) }.join(','),
+      start: literal(from), finish: literal(through), guests: Integer(guests)
+    })
+  end
+
+  def changes(property, arrival, guests, nights)
+    statement = File.read(File.join(__dir__, '../sql/changes.sql'))
+    sql(statement % {
+      property: literal(property), arrival: literal(arrival),
+      guests: Integer(guests), nights: Integer(nights)
+    })
+  end
+
+  def presets
+    sql(File.read(File.join(__dir__, '../sql/presets.sql')))
+  end
 end

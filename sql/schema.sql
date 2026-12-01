@@ -1,4 +1,12 @@
 PRAGMA journal_mode=WAL;
+-- Schema versioning. The on-disk revision is stored in the SQLite header as
+-- `PRAGMA user_version` and can be read back by Store with `PRAGMA user_version`
+-- (or `SELECT * FROM pragma_user_version`). Bump the value below whenever this
+-- file changes in a way that needs migration. Additive `CREATE ... IF NOT EXISTS`
+-- and idempotent `PRAGMA`/`DROP INDEX IF EXISTS` statements stay safe on every
+-- writable open; gate any non-idempotent migration on the previously persisted
+-- version before raising it.
+PRAGMA user_version = 1;
 CREATE TABLE IF NOT EXISTS settings (profile TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS property (
   id TEXT PRIMARY KEY, listing TEXT NOT NULL UNIQUE, active INTEGER NOT NULL
@@ -17,7 +25,11 @@ CREATE TABLE IF NOT EXISTS observation (
   stay_id INTEGER NOT NULL REFERENCES stay, observed INTEGER NOT NULL,
   total_cents INTEGER CHECK(total_cents >= 0), PRIMARY KEY(stay_id, observed)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS observation_stay ON observation(stay_id);
+-- stay_id lookups, including the per-stay max(observed) used by refresh_schedule,
+-- are already served by the WITHOUT ROWID primary key (stay_id, observed). The old
+-- observation_stay secondary index was an exact duplicate of that key, so it is
+-- dropped here for databases that still carry it.
+DROP INDEX IF EXISTS observation_stay;
 CREATE TABLE IF NOT EXISTS quota (
   singleton INTEGER PRIMARY KEY CHECK(singleton=1), day TEXT, used INTEGER, resume_at INTEGER
 );

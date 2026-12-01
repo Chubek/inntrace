@@ -4,6 +4,7 @@ require 'bigdecimal'
 require 'date'
 require 'time'
 require 'zlib'
+require 'stringio'
 
 class Provider
   class HTTPError < StandardError
@@ -17,6 +18,7 @@ class Provider
                elsif header
                  (Time.httpdate(header) - Time.now).ceil rescue nil
                end
+      @delay = nil unless @delay.is_a?(Integer) && @delay.positive?
       super("Provider returned HTTP #{@code}")
     end
   end
@@ -34,10 +36,16 @@ class Provider
     end
   end
 
+  SUPPORTED = %w[demo booking booking-sandbox google].freeze
+
+  def self.supported
+    SUPPORTED
+  end
+
   attr_reader :name, :market
 
   def initialize(name, market)
-    raise 'Unknown provider' unless %w[demo booking booking-sandbox google].include?(name)
+    raise 'Unknown provider' unless self.class.supported.include?(name)
     raise 'Market must be a lowercase two-letter country' unless market.match?(/\A[a-z]{2}\z/)
     @name, @market = name, market
     case name
@@ -47,6 +55,15 @@ class Provider
     when 'google'
       @key = ENV.fetch('SERPAPI_KEY')
     end
+  end
+
+  def describe
+    {'name' => name, 'market' => market,
+     'credentials' => credential_keys.to_h { |key| [key, present?(key)] }}
+  end
+
+  def credentials?
+    credential_keys.all? { |key| present?(key) }
   end
 
   def fetch(batch)
@@ -119,9 +136,36 @@ class Provider
     response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 8, read_timeout: 20,
       write_timeout: 10, max_retries: 0) { |http| http.request(req) }
     raise HTTPError.new(response) unless response.is_a?(Net::HTTPSuccess)
-    data = JSON.parse(response.body, decimal_class: BigDecimal)
+    body = response.body.to_s
+    if response['Content-Encoding'].to_s.downcase == 'gzip' || body.unpack1('H4') == '1f8b'
+      begin
+        body = Zlib::GzipReader.new(StringIO.new(body.b)).read
+      rescue Zlib::Error => e
+        raise "Provider returned a corrupt gzip response: #{e.message}"
+      end
+    end
+    raise 'Provider returned a non-JSON response' if body.empty?
+    begin
+      data = JSON.parse(body, decimal_class: BigDecimal)
+    rescue JSON::ParserError, EncodingError
+      raise 'Provider returned a non-JSON response'
+    end
     raise 'Expected a provider response object' unless data.is_a?(Hash)
     raise 'Provider returned an error payload' if data['error'] || data['errors'] && !data['errors'].empty?
     data
+  end
+
+  private
+
+  def credential_keys
+    case name
+    when 'booking', 'booking-sandbox' then %w[BOOKING_TOKEN BOOKING_AFFILIATE_ID]
+    when 'google' then %w[SERPAPI_KEY]
+    else []
+    end
+  end
+
+  def present?(key)
+    !ENV[key].to_s.empty?
   end
 end

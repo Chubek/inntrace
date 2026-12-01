@@ -72,4 +72,15 @@ WHERE s.property_id = 'demo-alder'
 ORDER BY c.observed DESC, s.arrival LIMIT 20;
 ```
 
+Three further read-only commands expose the same history without using provider quota:
+
+```sh
+ruby inntrace.rb nightly "$today" "$today" 4 demo-alder demo-birch
+ruby inntrace.rb changes demo-alder "$today" 4 2
+ruby inntrace.rb presets
+ruby inntrace.rb providers
+```
+
+`nightly FROM THROUGH GUESTS PROPERTY...` returns the latest priced one-night total per property and arrival in the range, omitting a stay whose latest check found no offer. `changes PROPERTY ARRIVAL GUESTS NIGHTS` lists each price or availability change for a single stay with the previous amount; the change is null for the first observation and any transition through no offer. `presets` summarizes planned and observed stay counts for each configured property, including inactive ones. `providers` lists the supported provider names. These are backed by sql/nightly.sql, sql/changes.sql and sql/presets.sql and read the database read-only.
+
 The query command returns one result per arrival in the inclusive range, using the latest available state of each specified property. It excludes unobserved stays and latest no-offer states. Dates with no qualifying prices have no row. The output includes sample size and oldest included quote time so partial coverage and stale quotes are visible. P40 and P50 linearly interpolate sorted stay totals at zero-based rank (count − 1) × percentile. A gap strictly below EUR 5 selects P40, otherwise P50. All reported prices are whole-stay EUR.
