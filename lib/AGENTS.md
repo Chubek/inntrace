@@ -1,3 +1,14 @@
-# Collection changes
+# Collection libraries
 
-Keep the property identity, occupancy, arrival and stay length intact through every adapter. Reject malformed or incomplete responses before writing the batch. Return a nil price only for a successful no-offer result. Test schedule changes across a UTC day boundary.
+## Provider responses
+
+- Preserve arrival, checkout, adult count, room count, market and currency when building a request. Booking.com can batch up to ten properties with the same itinerary. The Google Hotels adapter uses one SerpApi property token per request.
+- Return a result keyed by each requested listing ID. A numeric value is a whole-stay price in integer EUR cents. Use nil only for a successful, complete search that found no offer. Reject malformed or incomplete responses before recording the batch.
+- Keep provider-wide failures distinct from itinerary-specific errors. Shared backoff persists across properties and restarts, honors a longer Retry-After, and resets on a successful batch, including a confirmed no-offer result.
+
+## Planning and persistence
+
+- Keep each property key tied to its listing within the database’s provider and market profile. Deactivating a property should stop collection and preserve its observations.
+- Plan all 56 occupancy and length combinations per arrival, from today through today + 364 days in UTC. Fill gaps on restart or reactivation. Preserve existing observations and pending retry deadlines during replanning.
+- Preserve the reserved refresh turn while selecting due work. When changing cadence, check both the guest and length weights in `store.rb` and the arrival windows in `sql/schema.sql`.
+- Commit each successful batch’s observations, next due times and failure resets together. Use `Store#literal` for external text passed to SQLite.
