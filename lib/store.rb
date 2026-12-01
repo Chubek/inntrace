@@ -88,7 +88,7 @@ class Store
   def next_due(today)
     sql(<<~SQL).first.fetch('due')
       SELECT min(s.due) AS due FROM stay s JOIN property p ON p.id=s.property_id
-      WHERE p.active=1 AND s.arrival BETWEEN '#{today}' AND '#{today+364}';
+      WHERE p.active=1 AND s.arrival BETWEEN #{literal(today)} AND #{literal(today + 364)};
     SQL
   end
 
@@ -113,7 +113,7 @@ class Store
                          UPDATE quota SET resume_at=max(resume_at,#{now+shared_delay});"
     end
     ids = batch.map { |job| job.fetch('id') }.join(',')
-    sql("BEGIN; UPDATE stay SET failures=failures+1,due=#{now+stay_delay} WHERE id IN (#{ids});
+    sql("BEGIN IMMEDIATE; UPDATE stay SET failures=failures+1,due=#{now+stay_delay} WHERE id IN (#{ids});
          #{update_provider} COMMIT;")
     stay_delay
   end
@@ -127,6 +127,6 @@ class Store
        UPDATE stay SET due=(SELECT due FROM refresh_schedule WHERE stay_id=#{id}),
          failures=0 WHERE id=#{id};"
     end
-    sql("BEGIN; #{updates.join("\n")} DELETE FROM provider_backoff; COMMIT;")
+    sql("BEGIN IMMEDIATE; #{updates.join("\n")} DELETE FROM provider_backoff; COMMIT;")
   end
 end

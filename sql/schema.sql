@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS stay (
   id INTEGER PRIMARY KEY, property_id TEXT NOT NULL REFERENCES property,
   arrival TEXT NOT NULL, guests INTEGER NOT NULL CHECK(guests BETWEEN 1 AND 8),
   nights INTEGER NOT NULL CHECK(nights BETWEEN 1 AND 7),
-  due INTEGER NOT NULL, interval_hours REAL NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
+  due INTEGER NOT NULL, interval_hours INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
   UNIQUE(property_id, arrival, guests, nights)
 );
 CREATE INDEX IF NOT EXISTS stay_due ON stay(due, arrival, interval_hours);
@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS observation (
   stay_id INTEGER NOT NULL REFERENCES stay, observed INTEGER NOT NULL,
   total_cents INTEGER CHECK(total_cents >= 0), PRIMARY KEY(stay_id, observed)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS observation_stay ON observation(stay_id);
 CREATE TABLE IF NOT EXISTS quota (
   singleton INTEGER PRIMARY KEY CHECK(singleton=1), day TEXT, used INTEGER, resume_at INTEGER
 );

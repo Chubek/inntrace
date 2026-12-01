@@ -16,7 +16,7 @@ ruby inntrace.rb history demo-alder "$today" 4 2
 ruby inntrace.rb query "$today" "$today" 4 2 demo-alder demo-birch
 ```
 
-On a fresh demo database the first request covers both sample properties for four adults and two nights arriving today. Demo prices are synthetic. Run `ruby inntrace.rb work` for continuous ingestion. Stop with Ctrl-C and run it again to resume. For scheduled jobs, `ingest N` performs up to N requests and exits when quota, cooldown or available work limits the batch. One local worker owns the database at a time. When idle, the continuous worker sleeps until the next due stay, the end of a provider wait, or the daily budget reset. It wakes at midnight UTC to extend the survey, even during a longer cooldown. Waits of at least a minute print the next wake time and reason.
+On a fresh demo database the first request covers both sample properties for four adults and two nights arriving today. Demo prices are synthetic. Run `ruby inntrace.rb work` for continuous ingestion. Stop with Ctrl-C and run it again to resume. For scheduled jobs, `ingest N` performs up to N requests and waits out the minimum spacing between requests in the same batch. It exits when a persisted wait, quota, available work, or midnight UTC limits the batch. One local worker owns the database at a time. When idle, the continuous worker sleeps until the next due stay, the end of a provider wait, or the daily budget reset. It wakes at midnight UTC to extend the survey, even during a longer cooldown. Waits of at least a minute print the next wake time and reason.
 
 ## Configure a survey
 

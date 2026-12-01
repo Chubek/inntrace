@@ -9,11 +9,13 @@ def bounded(value, range)
   number
 end
 
-def ingest(db, provider, limit, spacing, budget)
+def ingest(db, provider, limit, spacing, budget, planned_day: nil)
   limit.times do |index|
     time = Time.now.utc
     now = time.to_i
     today = time.to_date
+    planned_day ||= today
+    break if today != planned_day
     state = db.sql('SELECT * FROM quota CROSS JOIN rotation').first
     used = state['day'] == today.iso8601 ? state['used'] : 0
     midnight = Time.utc(time.year, time.month, time.day).to_i + 86_400
@@ -33,8 +35,13 @@ def ingest(db, provider, limit, spacing, budget)
       end
       break
     end
+    start = Time.now.utc
+    break if start.to_date != planned_day
+
     # Reserve the request before network I/O so a crash still consumes quota.
-    db.sql("BEGIN; UPDATE quota SET day='#{today}',used=#{used+1},resume_at=#{now+spacing};
+    # Round up the persisted deadline so a partial second cannot shorten spacing.
+    resume_at = spacing.positive? ? (start + spacing).ceil.to_i : start.to_i
+    db.sql("BEGIN; UPDATE quota SET day=#{db.literal(today)},used=#{used+1},resume_at=#{resume_at};
             UPDATE rotation SET turn=(turn+1)%4; COMMIT;")
     begin
       prices = provider.fetch(batch)
@@ -46,7 +53,10 @@ def ingest(db, provider, limit, spacing, budget)
     end
     db.record(batch, prices, Time.now.to_i)
     puts "Observed #{batch.size} stays for #{batch.first['arrival']}, #{batch.first['guests']} guests, #{batch.first['nights']} nights"
-    sleep spacing if spacing.positive? && index + 1 < limit && used+1 < budget
+    if spacing.positive? && index + 1 < limit && used + 1 < budget
+      remaining = Time.at([resume_at, midnight].min) - Time.now
+      sleep remaining if remaining.positive?
+    end
   end
   true
 end
@@ -57,6 +67,7 @@ def run(args)
     abort 'Usage: ruby inntrace.rb plan | ingest [requests] | work | status | history PROPERTY ARRIVAL GUESTS NIGHTS | query FROM THROUGH GUESTS NIGHTS PROPERTY... | tripadvisor LOCATION_ID'
   end
   if command == 'tripadvisor'
+    raise 'Usage: tripadvisor LOCATION_ID' unless args.size >= 1
     id = bounded(args.fetch(0), 1..2**63)
     uri = URI("https://api.content.tripadvisor.com/api/v1/location/#{id}/details")
     uri.query = URI.encode_www_form(key: ENV.fetch('TRIPADVISOR_KEY'), language: 'en')
@@ -120,16 +131,16 @@ def run(args)
       break if command == 'plan'
       if command == 'work'
         # Return to the planner between requests, including when a request spans midnight.
-        ingest(db, provider, 1, spacing, budget) do |wake_at, reason|
+        ingest(db, provider, 1, spacing, budget, planned_day: planned) do |wake_at, reason|
           next if Time.now.utc.to_date != planned
-          delay = wake_at - Time.now.to_f
+          delay = Time.at(wake_at) - Time.now
           if delay.positive?
             puts "Waiting until #{Time.at(wake_at).utc.iso8601} (#{reason})." if delay >= 60
             sleep delay
           end
         end
       else
-        exit 1 unless ingest(db, provider, limit, spacing, budget)
+        exit 1 unless ingest(db, provider, limit, spacing, budget, planned_day: planned)
         break
       end
     end
@@ -139,6 +150,9 @@ end
 if $PROGRAM_NAME == __FILE__
   begin
     run(ARGV)
+  rescue Interrupt
+    # Ctrl-C — exit cleanly without an error message.
+    exit 0
   rescue StandardError => e
     abort "#{e.class}: #{e.message}"
   end

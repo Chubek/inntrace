@@ -47,8 +47,8 @@ Dir.mktmpdir do |dir|
   google = Provider.new('google','nl')
   google.define_singleton_method(:request) do |uri,_|
     params = URI.decode_www_form(uri.query).to_h
-    check(params.values_at('check_in_date','check_out_date','adults','currency') ==
-      [date.iso8601,(date+2).iso8601,'4','EUR'],'Google Hotels itinerary')
+    check(params.values_at('check_in_date','check_out_date','adults','currency','gl','property_token') ==
+      [date.iso8601,(date+2).iso8601,'4','EUR','nl',jobs.first['listing']],'Google Hotels itinerary')
     {'property_token'=>params.fetch('property_token'),'total_rate'=>{'extracted_after_taxes_fees'=>125.50}}
   end
   check(google.fetch([jobs.first]) == {jobs.first['listing']=>12550},'Google stay total')
@@ -56,7 +56,9 @@ Dir.mktmpdir do |dir|
   booking.define_singleton_method(:request) do |uri,req|
     body = JSON.parse(req.body)
     check(uri.host == 'demandapi-sandbox.booking.com' && body['accommodations'].sort == [1,2] &&
-      body['guests'] == {'number_of_adults'=>4,'number_of_rooms'=>1},'Booking search')
+      body['guests'] == {'number_of_adults'=>4,'number_of_rooms'=>1} &&
+      body.values_at('checkin','checkout','currency','booker') ==
+        [date.iso8601,(date+2).iso8601,'EUR',{'country'=>'nl','platform'=>'desktop'}],'Booking search')
     {'data'=>[{'id'=>2,'currency'=>'EUR','price'=>{'total'=>91.50}}]}
   end
   check(booking.fetch(jobs) == {'1'=>nil,'2'=>9150},'Booking fixture')
@@ -72,6 +74,33 @@ Dir.mktmpdir do |dir|
   check(quota['used'] == 1 && quota['resume_at'] >= Time.now.to_i+299,'lost persisted cooldown')
   ingest(restarted,demo,1,0,1)
   check(restarted.sql('SELECT count(*) AS n FROM observation') == before,'error produced an observation')
+end
+Dir.mktmpdir do |dir|
+  path = File.join(dir,'incomplete.sqlite3')
+  db = Store.new(path)
+  time = Time.now.utc
+  db.plan({'alder'=>'1'},'google/nl/desktop/EUR/one-room',time.to_date,time.to_i)
+  jobs = db.batch(time.to_date,time.to_i,1)
+  db.record(jobs,{'1'=>12345},time.to_i-3600)
+  id = jobs.first.fetch('id')
+  db.sql("UPDATE stay SET due=0 WHERE id=#{id}")
+  google = Provider.new('google','nl')
+  google.define_singleton_method(:request) do |uri,_|
+    {'property_token'=>URI.decode_www_form(uri.query).to_h.fetch('property_token'),
+     'prices'=>[], 'featured_prices'=>{}}
+  end
+  check(!ingest(db,google,1,0,10),'malformed Google response accepted as no offer')
+  reopened = Store.new(path)
+  quotes = reopened.sql("SELECT total_cents FROM observation WHERE stay_id=#{id}")
+  check(quotes == [{'total_cents'=>12345}],'incomplete response changed the last quote')
+  check(reopened.sql('SELECT used FROM quota').first['used'] == 1,'incomplete response did not consume quota')
+  check(reopened.sql("SELECT failures FROM stay WHERE id=#{id}").first['failures'] == 1,'incomplete response did not schedule retry')
+
+  google.define_singleton_method(:request) do |uri,_|
+    {'property_token'=>URI.decode_www_form(uri.query).to_h.fetch('property_token'),
+     'search_metadata'=>{'status'=>'Success'}, 'prices'=>[], 'featured_prices'=>[]}
+  end
+  check(google.fetch(jobs) == {'1'=>nil},'confirmed no-offer response was rejected')
 end
 Dir.mktmpdir do |dir|
   path = File.join(dir,'coverage.sqlite3')
@@ -252,6 +281,74 @@ check(Provider.shared_failure?(Provider::HTTPError.new(Net::HTTPBadGateway.new('
   'upstream server failure should trigger a provider wait')
 check(!Provider.shared_failure?(Provider::HTTPError.new(Net::HTTPBadRequest.new('1.1','400','bad request'))),
   'bad itinerary incorrectly classified as an outage')
+Dir.mktmpdir do |dir|
+  path = File.join(dir,'spacing.sqlite3')
+  worker = <<~'RUBY'
+    require_relative 'inntrace'
+    overnight = ARGV.first == 'overnight'
+    clock = overnight ? Time.utc(2027,1,1,23,59,58) : Time.utc(2027,1,1,12) + 0.75
+    expected_sleeps = overnight ? [2] : [5.25, 5]
+    Time.define_singleton_method(:now) { clock }
+    define_singleton_method(:sleep) do |seconds|
+      raise "Unexpected spacing delay: #{seconds}" unless seconds == expected_sleeps.shift
+      clock += seconds
+    end
+    run(['ingest','3'])
+    run(['ingest','3']) unless overnight # A new run must respect persisted spacing.
+    raise 'A spacing wait was skipped' unless expected_sleeps.empty?
+  RUBY
+  env = {'INNTRACE_DB'=>path,'INNTRACE_PROVIDER'=>'demo','INNTRACE_MARKET'=>'nl',
+         'INNTRACE_PROPERTIES'=>File.join(ROOT,'properties.example.json'),
+         'INNTRACE_DAILY_REQUESTS'=>'10','INNTRACE_SPACING'=>'5'}
+  out, err, status = Open3.capture3(env,RbConfig.ruby,'-e',worker,chdir: ROOT)
+  check(status.success?,err)
+  check(out.scan(/^Observed /).size == 3,'bounded ingest did not honor the request limit or persisted spacing')
+  db = Store.new(path, readonly: true)
+  check(db.sql('SELECT used, resume_at FROM quota').first.values_at('used','resume_at') ==
+    [3,Time.utc(2027,1,1,12).to_i+16],'spacing deadline or reserved quota lost')
+
+  overnight_path = File.join(dir,'overnight.sqlite3')
+  out, err, status = Open3.capture3(env.merge('INNTRACE_DB'=>overnight_path),
+    RbConfig.ruby,'-e',worker,'overnight',chdir: ROOT)
+  check(status.success?,err)
+  check(out.scan(/^Observed /).size == 1,'bounded ingest continued beyond its planned UTC day')
+  overnight_db = Store.new(overnight_path, readonly: true)
+  check(overnight_db.sql('SELECT day, used, resume_at FROM quota').first.values_at('day','used','resume_at') ==
+    ['2027-01-01',1,Time.utc(2027,1,2).to_i+3],'midnight changed a persisted spacing deadline or quota')
+end
+Dir.mktmpdir do |dir|
+  path = File.join(dir,'percentiles.sqlite3')
+  db = Store.new(path)
+  date = Date.new(2027,1,1)
+  now = Time.utc(2027,1,1).to_i
+  db.plan({'alder'=>'1','birch'=>'2','cedar'=>'3','dogwood'=>'4'},'demo',date,now)
+  [12499,12500,12501].each_with_index do |middle, offset|
+    jobs = db.sql("SELECT s.id,p.listing FROM stay s JOIN property p ON p.id=s.property_id
+                   WHERE s.arrival=#{db.literal(date+offset)} AND s.guests=4 AND s.nights=2")
+    db.record(jobs,{'1'=>10000,'2'=>middle,'3'=>13000,'4'=>99000},now)
+    unavailable = jobs.find { |job| job['listing'] == '4' }
+    db.record([unavailable],{'4'=>nil},now+1)
+  end
+  env = {'INNTRACE_DB'=>path,'INNTRACE_PROVIDER'=>'booking','BOOKING_TOKEN'=>nil,'BOOKING_AFFILIATE_ID'=>nil}
+  out, err, status = Open3.capture3(env,RbConfig.ruby,File.join(ROOT,'inntrace.rb'),'query',
+    date.iso8601,(date+2).iso8601,'4','2','alder','birch','cedar','dogwood')
+  check(status.success?,err)
+  check(JSON.parse(out).map { |r| r.values_at('available_properties','p40_eur','p50_eur','selected_eur') } ==
+    [[3,119.99,124.99,119.99],[3,120,125,125],[3,120.01,125.01,125.01]],
+    'odd-sample percentile selection rounded the threshold or included an unavailable property')
+
+  arrival = date+3
+  jobs = db.sql("SELECT s.id,p.listing FROM stay s JOIN property p ON p.id=s.property_id
+                 WHERE s.arrival=#{db.literal(arrival)} AND s.guests=4 AND s.nights=2 AND p.listing IN ('1','2')")
+  base = 2**53
+  db.record(jobs,{'1'=>base,'2'=>base+4999},now)
+  out, err, status = Open3.capture3(env,RbConfig.ruby,File.join(ROOT,'inntrace.rb'),'query',
+    arrival.iso8601,arrival.iso8601,'4','2','alder','birch')
+  check(status.success?,err)
+  row = JSON.parse(out).fetch(0)
+  check(row['selected_eur'] == row['p40_eur'] && row['p40_eur'] < row['p50_eur'],
+    'floating-point cancellation changed the percentile selection')
+end
 Dir.mktmpdir do |dir|
   path = File.join(dir,'history.sqlite3')
   db = Store.new(path)
