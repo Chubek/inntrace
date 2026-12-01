@@ -54,7 +54,7 @@ Start with [`trace.example.json`](../trace.example.json) and set `INNTRACE_CONFI
 
 - **Property:** a stable name you choose, such as `alder-hotel`. Reports take this key, not an external listing ID. Map each provider to its own listing ID as a JSON string under that key. The same hotel can have different IDs on Booking.com and SerpApi. Removing a mapping stops future collection after a replan; it does not erase history. Do not reuse a stored property key for a different hotel.
 - **Itinerary:** a property, arrival date, adult count, and number of nights. The rolling horizon spans today UTC through 364 days from today, inclusive. The default dimensions are 1–8 adults and 1–7 nights, giving 20,440 itineraries per property. Checkout may be beyond the horizon. Quotes are for one room, adults only, in the desktop shopping context.
-- **Profile:** a shopper market, currency, selected guest/stay dimensions, refresh policy, and set of providers. The default market and currency are `nl` and `EUR`; the default profile ID is `nl/EUR`. Use a new profile ID when changing market or currency. Different profiles can cover the same itineraries without mixing observations.
+- **Profile:** a shopper market, currency, selected guest/stay dimensions, refresh policy, and set of providers. Omitting `market` uses `nl`; with the default currency `EUR`, the profile ID is `nl/EUR`. Google-only profiles can also specify a language. Use a new profile ID when changing country, language, or currency. Different profiles can cover the same itineraries without mixing observations.
 - **Stream:** one pair of provider and profile. InnTRACE schedules streams separately but shares each provider's request budget across its streams in the database. A single request can fill several jobs: compatible properties can be batched, or an authorized Google Hotels calendar can supply several one-night arrivals. Neither changes the itinerary dimensions being measured.
 
 The collector replans on startup and at UTC day rollover. It fills missing combinations and adds dates at the far end of the window. No configuration is reloaded while `work` is running: stop and restart it after editing the JSON. To inspect a changed plan without sending requests, stop collection and run `plan`, then `capacity` and `audit`.
@@ -64,7 +64,7 @@ The collector replans on startup and at UTC day rollover. It fills missing combi
 | Setting | Meaning |
 | --- | --- |
 | `INNTRACE_DB` | Path to the survey database. By default: `trace.sqlite3` in the repository root with `INNTRACE_CONFIG` set, or `<provider>.sqlite3` without it. |
-| `INNTRACE_CONFIG` | Path to the multi-provider JSON file. When set, its property mappings, profiles, and provider limits replace the single-provider settings below. |
+| `INNTRACE_CONFIG` | Path to the multi-provider JSON file. When set, its property mappings, profiles, and provider policies replace the single-provider settings below. |
 | `INNTRACE_PROVIDER` | Single-provider mode only: `demo` (default), `booking-sandbox`, `booking`, or `google`. |
 | `INNTRACE_PROPERTIES` | Single-provider mode only: path to a flat JSON object of property keys to listing ID strings. Defaults to `properties.example.json` for `demo`, `properties.json` otherwise. |
 | `INNTRACE_MARKET` | Single-provider shopper country (default `nl`, in lowercase). That mode quotes in EUR. |

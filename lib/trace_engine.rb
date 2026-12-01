@@ -112,7 +112,8 @@ class TraceEngine
       # Build request credentials only in the worker; never forward exception text.
       begin
         allowed.call
-        adapter = @provider_factory.call(job['provider'], job['market'], job['currency'], options, start_gate: gate)
+        request_options = job['market_language'] ? options.merge('market_language' => job['market_language']) : options
+        adapter = @provider_factory.call(provider, job['market'], job['currency'], request_options, start_gate: gate)
         gate.call if job['provider'] == 'demo'
         observations = adapter.observations(job.fetch('kind'), job.fetch('jobs'), job.fetch('reserved_at'))
         mailbox.publish('result', 'result', worker_id, context.merge('observations' => observations,

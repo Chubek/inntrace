@@ -8,9 +8,9 @@ def fixture(name)
   JSON.parse(File.read(File.join(__dir__, 'fixtures', "#{name}.json")), decimal_class: BigDecimal)
 end
 
-def config(providers: {'demo' => {}}, profiles: [{'guests' => [1], 'nights' => [1]}], properties: nil)
+def config(providers: {'demo' => {}}, profiles: [{'guests' => [1], 'nights' => [1]}], properties: nil, contracts: {})
   properties ||= {'alder' => providers.keys.to_h { |name| [name, name.start_with?('booking') ? '10004' : '1001'] }}
-  TraceConfig.new('providers' => providers, 'profiles' => profiles, 'properties' => properties)
+  TraceConfig.new('providers' => providers, 'profiles' => profiles, 'properties' => properties, 'contracts' => contracts)
 end
 
 def stay(id, listing, date, guests, nights)
@@ -104,6 +104,33 @@ ENV['SERPAPI_KEY'] = 'secret-fixture'
 expect_error(RuntimeError) { config(providers: {'google' => {}}).validate_live! }
 expect_error(RuntimeError) { config(providers: {'google' => {'retention_authorized' => true}}).validate_live! }
 config(providers: {'google' => {'retention_authorized' => true, 'daily_requests' => 1, 'monthly_requests' => 1}}).validate_live!
+assert(config.profiles.first.values_at('id', 'market', 'market_language') == ['nl/EUR', 'nl', nil],
+  'Omitted market changed the existing profile identity')
+assert(config(profiles: [{'market' => 'gb'}, {'market' => {'country' => 'fr'}}]).profiles.map { |p| p['id'] } ==
+  %w[gb/EUR fr/EUR], 'Legacy and object country forms did not resolve')
+[nil, {'country' => 'NL'}, {'language' => 'en_US'}, {'region' => 'NH'}].each do |market|
+  expect_error(RuntimeError) { config(profiles: [{'market' => market}]) }
+end
+expect_error(RuntimeError) { config(profiles: [{'market' => {'language' => 'en'}}]) }
+contract = {'provider' => 'google', 'policy' => {'retention_authorized' => true, 'daily_requests' => 1, 'monthly_requests' => 10}}
+contracts = {'account' => contract}
+contracted = config(contracts: contracts, providers: {'google' => {'contract' => 'account', 'spacing_seconds' => 10}})
+contracted.validate_live!
+assert(contracted.providers['google'].values_at('daily_requests', 'monthly_requests', 'spacing_seconds', 'batch_size') ==
+  [1, 10, 10, 1], 'Contract, local additions, and adapter defaults did not compose')
+expect_error(RuntimeError) { config(contracts: contracts, providers: {'demo' => {'contract' => 'account'}}) }
+expect_error(RuntimeError) { config(providers: {'google' => {'contract' => 'missing'}}) }
+expect_error(RuntimeError) do
+  config(contracts: contracts, providers: {'google' => {'contract' => 'account', 'daily_requests' => 100}})
+end
+expect_error(RuntimeError) do
+  config(contracts: {'bad' => contract.merge('policy' => {'batch_size' => 2})})
+end
+missing_cap = {'account' => contract.merge('policy' => contract['policy'].reject { |key, _| key == 'monthly_requests' })}
+expect_error(RuntimeError) do
+  config(contracts: missing_cap, providers: {'google' => {'contract' => 'account'}}).validate_live!
+end
+
 google = TraceProvider.new('google', 'nl', 'EUR', {'allow_cache' => false})
 google_data = fixture('google_stay')
 google.define_singleton_method(:request) do |uri, _|
@@ -138,6 +165,22 @@ google_data['prices'].first['currency'] = 'EUR'
 google_data['prices'] << google_data['prices'].first.dup
 expect_error(TraceProvider::InvalidResponse) { google.observations('calendar', calendar_jobs, requested_at) }
 
+localized = TraceProvider.new('google', 'nl', 'EUR', {'market_language' => 'en'})
+localized_data = fixture('google_stay')
+localized.define_singleton_method(:request) do |uri, _|
+  params = URI.decode_www_form(uri.query).to_h
+  assert(params.values_at('gl', 'hl') == %w[nl en], 'SerpApi did not receive granular market')
+  localized_data
+end
+expect_error(TraceProvider::InvalidResponse) { localized.observations('stay', [job], requested_at) }
+localized_data['search_parameters']['hl'] = 'en'
+assert(localized.observations('stay', [job], requested_at).one?, 'Explicit market language was not accepted')
+localized_data['search_parameters']['hl'] = 'nl'
+expect_error(TraceProvider::InvalidResponse) { localized.observations('stay', [job], requested_at) }
+localized_data = fixture('google_calendar')
+localized_data['search_parameters']['hl'] = 'en'
+assert(localized.observations('calendar', calendar_jobs, requested_at).one?, 'Explicit language was lost in the calendar request')
+
 Dir.mktmpdir do |dir|
   path = File.join(dir, 'migration.sqlite3')
   time = Time.utc(2028, 2, 28, 12)
@@ -148,7 +191,9 @@ Dir.mktmpdir do |dir|
   legacy.record([original], {'1001' => nil}, time.to_i)
   legacy.sql("UPDATE quota SET day='2028-02-28',used=12,resume_at=#{time.to_i + 60}")
   db = TraceStore.new(path)
-  assert(db.schema_version == 2 && count(db, 'itinerary') == 20440, 'v1 migration did not preserve itineraries')
+  assert(db.schema_version == 3 && count(db, 'itinerary') == 20440, 'v1 migration did not preserve itineraries')
+  assert(db.sql('SELECT id,market_language FROM survey_profile') == [{'id' => 'nl/EUR', 'market_language' => nil}],
+    'Migration changed the existing market identity')
   historical = TraceReports.new(db, time).history('alder', time.to_date, 4, 2, 'changes')
   assert(historical.map { |q| q.values_at('total_cents','provenance') } == [[10200,'legacy_v1'],[nil,'legacy_v1']],
     'v1 migration changed history')
@@ -175,6 +220,18 @@ Dir.mktmpdir do |dir|
 end
 
 Dir.mktmpdir do |dir|
+  path = File.join(dir, 'v2.sqlite3')
+  legacy = Store.new(path)
+  migration = File.read(File.join(__dir__, '../sql/002_trace.sql'))
+  legacy.sql("BEGIN IMMEDIATE;\n#{migration}\nCOMMIT;")
+  legacy.sql("INSERT INTO survey_profile VALUES('custom','gb','GBP',1,0,'desktop');")
+  assert(TraceStore.new(path, readonly: true).schema_version == 2, 'Read-only open migrated v2 database')
+  db = TraceStore.new(path)
+  assert(db.schema_version == 3 && db.sql('SELECT id,market,currency,market_language FROM survey_profile').first ==
+    {'id' => 'custom', 'market' => 'gb', 'currency' => 'GBP', 'market_language' => nil}, 'v2 upgrade changed the profile')
+end
+
+Dir.mktmpdir do |dir|
   path = File.join(dir, 'rollback.sqlite3')
   legacy = Store.new(path)
   legacy.sql("PRAGMA foreign_keys=OFF; INSERT INTO observation VALUES(123,1,1);")
@@ -189,8 +246,9 @@ end
 
 Dir.mktmpdir do |dir|
   db = TraceStore.new(File.join(dir, 'quota.sqlite3'))
-  survey = config(providers: {'demo' => {'daily_requests' => 3, 'monthly_requests' => 4,
-                                         'concurrency' => 2, 'spacing_seconds' => 5}},
+  policy = {'daily_requests' => 3, 'monthly_requests' => 4, 'concurrency' => 2, 'spacing_seconds' => 5}
+  survey = config(providers: {'demo' => {'contract' => 'quota'}},
+    contracts: {'quota' => {'provider' => 'demo', 'policy' => policy}},
     profiles: [{'id' => 'base', 'guests' => [1], 'nights' => [1]}, {'id' => 'other', 'guests' => [1], 'nights' => [1]}])
   start = Time.utc(2028, 2, 27, 23, 58, 0) + 0.750
   db.plan_survey(survey, start.to_date, start.to_i)
@@ -225,7 +283,7 @@ end
 Dir.mktmpdir do |dir|
   db = TraceStore.new(File.join(dir, 'calendar.sqlite3'))
   survey = config(providers: {'google' => {'calendar_days' => 4, 'concurrency' => 2, 'spacing_seconds' => 0}},
-    profiles: [{'guests' => [1], 'nights' => [1,3]}])
+    profiles: [{'market' => {'language' => 'en'}, 'guests' => [1], 'nights' => [1,3]}])
   time = Time.utc(2027, 1, 1)
   db.plan_survey(survey, time.to_date, time.to_i)
   db.begin_run('calendar-run', time.to_i)
@@ -235,6 +293,12 @@ Dir.mktmpdir do |dir|
   ids = one.fetch('jobs').map { |entry| entry['id'] }
   assert(one['kind'] == 'calendar' && ids.size == 4 && one['jobs'].all? { |entry| entry['nights'] == 1 }, 'calendar batch shape')
   assert(two['kind'] == 'stay' && two['jobs'].first['nights'] == 3, 'calendar used for a multi-night stay')
+  assert(one.values_at('profile_id', 'market', 'market_language') == ['nl/EUR/en', 'nl', 'en'],
+    'Granular market was lost when claiming work')
+  changed = config(providers: {'google' => {}}, profiles: [{'id' => 'nl/EUR/en', 'market' => 'nl'}])
+  expect_error(RuntimeError) { db.plan_survey(changed, time.to_date, time.to_i) }
+  assert(db.sql('SELECT id,market_language FROM survey_profile') == [{'id' => 'nl/EUR/en', 'market_language' => 'en'}],
+    'Replanning under the same ID changed the recorded market language')
   db.finish(one, stream.first, time.to_i, observations: [])
   assert(count(db, 'survey_job', 'force_stay=1') == 4 && count(db, 'quote_observation') == 0,
     'incomplete calendar did not fall back without inventing no offers')
@@ -255,7 +319,7 @@ Dir.mktmpdir do |dir|
   begin
     db = await('coordinator did not create database') do
       TraceStore.new(path, readonly: true) if File.file?(path) &&
-        Store.new(path, readonly: true).schema_version == 2
+        Store.new(path, readonly: true).schema_version == TraceStore::VERSION
     end
     workers = await('did not run eight requests concurrently') do
       rows = active_workers(db)
@@ -301,7 +365,7 @@ Dir.mktmpdir do |dir|
   begin
     db = await('coordinator did not initialize') do
       TraceStore.new(path, readonly: true) if File.file?(path) &&
-        Store.new(path, readonly: true).schema_version == 2
+        Store.new(path, readonly: true).schema_version == TraceStore::VERSION
     end
     workers = await('expected committed history and live leases') do
       rows = active_workers(db)
@@ -409,7 +473,7 @@ Dir.mktmpdir do |dir|
   begin
     db = await('coordinator did not initialize') do
       TraceStore.new(path, readonly: true) if File.file?(path) &&
-        Store.new(path, readonly: true).schema_version == 2
+        Store.new(path, readonly: true).schema_version == TraceStore::VERSION
     end
     await('breaker did not defer reserved request') { count(db, 'request_attempt', 'finished_at IS NOT NULL') == 2 }
     rows = TraceReports.new(db).attempts(2).sort_by { |row| row['failure'] }
@@ -441,8 +505,8 @@ Dir.mktmpdir do |dir|
   today = Time.at(attempt['reserved_at']).utc.to_date.to_s
   assert(attempt.values_at('outcome','observation_count') == ['success',1], 'attempt ledger output incorrect')
   assert(JSON.parse(invoke.call('audit'))['ok'], 'CLI audit reported an issue')
-  assert(JSON.parse(invoke.call('history', 'alder', today, '1', '1')).first['availability'] == 'priced', 'v2 history missing price')
-  assert(JSON.parse(invoke.call('nightly', today, today, '1', 'alder')).size == 1, 'v2 nightly missing price')
+  assert(JSON.parse(invoke.call('history', 'alder', today, '1', '1')).first['availability'] == 'priced', 'TRACE history missing price')
+  assert(JSON.parse(invoke.call('nightly', today, today, '1', 'alder')).size == 1, 'TRACE nightly missing price')
 end
 
 puts 'TRACE checks passed'

@@ -1,4 +1,4 @@
-require_relative 'provider'
+require_relative 'trace_contract'
 
 class TraceConfig
   WORKERS = 8
@@ -36,46 +36,32 @@ class TraceConfig
     raise 'Survey configuration must be an object' unless data.is_a?(Hash)
     provider_options = data.fetch('providers')
     raise 'Providers must be an object' unless provider_options.is_a?(Hash)
-    @explicit_caps = provider_options.filter_map do |name, options|
-      name if options.is_a?(Hash) && options.key?('daily_requests') && options.key?('monthly_requests')
+    effective = TraceContract.resolve(data.fetch('contracts', {}), provider_options, workers: WORKERS)
+    @explicit_caps = effective.filter_map do |name, options|
+      name if options.key?('daily_requests') && options.key?('monthly_requests')
     end
-    @providers = provider_options.to_h do |name, options|
-      raise 'Provider settings must be an object' unless options.is_a?(Hash)
-      raise 'Unknown provider in configuration' unless Provider.supported.include?(name)
-      maximum = name.start_with?('booking') ? 50 : name == 'demo' ? 50 : 1
-      [name, {
-        'batch_size' => number(options, 'batch_size', maximum, 1..maximum),
-        'calendar_days' => number(options, 'calendar_days', 0, name == 'google' ? 0..365 : 0..0),
-        'max_adults' => number(options, 'max_adults', 50, 1..50),
-        'max_nights' => number(options, 'max_nights', 90, 1..90),
-        'allow_cache' => options['allow_cache'] == true,
-        'concurrency' => number(options, 'concurrency', name == 'demo' ? WORKERS : 1, 1..WORKERS),
-        'spacing_seconds' => number(options, 'spacing_seconds', name == 'demo' ? 0 : 5, 0..86_400),
-        'daily_requests' => number(options, 'daily_requests', 1000, 1..10_000_000),
-        'monthly_requests' => number(options, 'monthly_requests', 31_000, 1..310_000_000),
-        'request_seconds' => number(options, 'request_seconds', name == 'demo' ? 1 : 5, 1..90),
-        'request_cost_micros' => options.key?('request_cost_micros') ?
-          number(options, 'request_cost_micros', nil, 0..1_000_000_000) : nil,
-        'retention_authorized' => options['retention_authorized'] == true
-      }]
+    @providers = effective.to_h do |name, options|
+      [name, TraceContract.normalize(name, options, workers: WORKERS)]
     end
     raise 'Configure at least one provider' if providers.empty?
     profile_options = data.fetch('profiles', [{}])
     raise 'Profiles must be a list of objects' unless profile_options.is_a?(Array) && profile_options.all?(Hash)
     @profiles = profile_options.map do |options|
-      market = options.fetch('market', 'nl')
+      market, language = market_context(options.fetch('market', 'nl'))
       currency = options.fetch('currency', 'EUR')
-      raise 'Market must be a lowercase two-letter country' unless market.is_a?(String) && market.match?(/\A[a-z]{2}\z/)
       raise 'Unsupported survey currency' unless SCALES.key?(currency)
-      id = options.fetch('id', "#{market}/#{currency}")
+      id = options.fetch('id', [market, currency, language].compact.join('/'))
       key!(id)
       sources = options.fetch('providers', providers.keys)
       raise 'Profile providers must be a nonempty list of configured providers' unless
         sources.is_a?(Array) && !sources.empty? && (sources - providers.keys).empty?
+      if language && sources.any? { |name| name != 'google' }
+        raise 'Market language requires a Google-only profile; use a separate profile for other providers'
+      end
       near = number(options, 'near_refresh_hours', 24, 1..8760)
       far = number(options, 'refresh_hours', 168, near..8760)
       {
-        'id' => id, 'market' => market, 'currency' => currency, 'providers' => sources.uniq,
+        'id' => id, 'market' => market, 'market_language' => language, 'currency' => currency, 'providers' => sources.uniq,
         'guests' => dimensions(options, 'guests', 8, 50), 'nights' => dimensions(options, 'nights', 7, 90),
         'near_days' => number(options, 'near_days', 14, 0..364),
         'near_refresh_hours' => near, 'refresh_hours' => far,
@@ -121,6 +107,23 @@ class TraceConfig
   end
 
   private
+
+  def market_context(value)
+    if value.is_a?(Hash)
+      raise 'Unknown market field' unless (value.keys - %w[country language]).empty?
+      country = value.fetch('country', 'nl')
+      language = value['language']
+      if value.key?('language') && !(language.is_a?(String) && language.match?(/\A[a-z]{2}(-[a-z]{2})?\z/))
+        raise 'Market language must be a lowercase code such as en or zh-cn'
+      end
+    else
+      country = value
+    end
+    unless country.is_a?(String) && country.match?(/\A[a-z]{2}\z/)
+      raise 'Market country must be a lowercase two-letter code'
+    end
+    [country, language]
+  end
 
   def key!(value)
     raise 'IDs must be nonempty strings of at most 512 bytes' unless

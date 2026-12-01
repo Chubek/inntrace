@@ -3,7 +3,7 @@ require_relative 'store'
 require_relative 'trace_provider'
 
 class TraceStore < Store
-  VERSION = 2
+  VERSION = 3
   LEASE_SECONDS = 90
   DAYS = 365
 
@@ -26,8 +26,10 @@ class TraceStore < Store
     legacy = if version.zero?
                File.read(File.join(__dir__, '../sql/schema.sql')).delete_prefix("PRAGMA journal_mode=WAL;\n")
              end
-    migration = File.read(File.join(__dir__, '../sql/002_trace.sql'))
-    sql("PRAGMA journal_mode=WAL;\nBEGIN IMMEDIATE;\n#{legacy}\n#{migration}\nCOMMIT;")
+    migrations = []
+    migrations << File.read(File.join(__dir__, '../sql/002_trace.sql')) if version < 2
+    migrations << File.read(File.join(__dir__, '../sql/003_market_language.sql')) if version < 3
+    sql("PRAGMA journal_mode=WAL;\nBEGIN IMMEDIATE;\n#{legacy}\n#{migrations.join("\n")}\nCOMMIT;")
   end
 
   def plan_survey(config, today, now)
@@ -45,6 +47,7 @@ class TraceStore < Store
     plans = config.streams.map do |profile, name, options|
       source = literal(name)
       profile_id = literal(profile.fetch('id'))
+      language = profile['market_language'] ? literal(profile['market_language']) : 'NULL'
       listings = config.properties.filter_map { |_, mapping| literal(mapping[name]) if mapping.key?(name) }
       guest_values = profile.fetch('guests').map { |n| "(#{n})" }.join(',')
       night_values = profile.fetch('nights').map { |n| "(#{n})" }.join(',')
@@ -53,9 +56,10 @@ class TraceStore < Store
       <<~SQL
         INSERT INTO provider_control(provider,policy) VALUES(#{source},#{literal(JSON.generate(config.providers.fetch(name)))})
         ON CONFLICT(provider) DO UPDATE SET policy=excluded.policy;
-        INSERT INTO survey_profile VALUES(#{profile_id},#{literal(profile['market'])},#{literal(profile['currency'])},1,0,'desktop')
-        ON CONFLICT(id) DO UPDATE SET market=excluded.market,currency=excluded.currency
-        WHERE market<>excluded.market OR currency<>excluded.currency;
+        INSERT INTO survey_profile(id,market,currency,rooms,children,platform,market_language)
+        VALUES(#{profile_id},#{literal(profile['market'])},#{literal(profile['currency'])},1,0,'desktop',#{language})
+        ON CONFLICT(id) DO UPDATE SET market=excluded.market,currency=excluded.currency,market_language=excluded.market_language
+        WHERE market<>excluded.market OR currency<>excluded.currency OR market_language IS NOT excluded.market_language;
         INSERT INTO survey_stream(profile_id,provider,policy)
           VALUES(#{profile_id},#{source},#{literal(JSON.generate(profile))})
           ON CONFLICT(profile_id,provider) DO UPDATE SET policy=excluded.policy;
@@ -223,7 +227,8 @@ class TraceStore < Store
 
     identity = rows.first.slice('request_id', 'worker_id', 'lease_token', 'kind', 'reserved_at', 'lease_until')
     identity.merge('provider' => name, 'profile_id' => profile['id'], 'market' => profile['market'],
-      'currency' => profile['currency'], 'jobs' => rows.map { |row| row.slice('id','arrival','departure','guests','nights','listing') })
+      'market_language' => profile['market_language'], 'currency' => profile['currency'],
+      'jobs' => rows.map { |row| row.slice('id','arrival','departure','guests','nights','listing') })
   end
 
   # Return the next time capacity and due work overlap; in-flight completions

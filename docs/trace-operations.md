@@ -39,12 +39,34 @@ In the JSON configuration:
 | Section | Fields |
 | --- | --- |
 | `properties` | Canonical key → object of provider name → listing ID string. A listing cannot move to another canonical key after it has history. A replacement listing on the same property keeps the old listing's history separate. An empty object stops collection without deleting data. |
-| `profiles` | `id` (defaults to `<market>/<currency>`), `market` (lowercase country, default `nl`), `currency` (default `EUR`), `providers` (defaults to all), `guests` (default 1–8), `nights` (default 1–7). A profile ID is bound to its market and currency; use a new ID to change either. The current model is one room, adults only, desktop. |
+| `profiles` | `id`, optional `market`, `currency` (default `EUR`), `providers` (defaults to all), `guests` (default 1–8), `nights` (default 1–7). The current model is one room, adults only, desktop. |
+| `contracts` | Optional named provider policies. A provider selects one with `contract` in its `providers` entry. |
 | Refresh | Per profile: `near_days` (14), `near_refresh_hours` (24), `refresh_hours` (168), `refresh_percent` (25). Times are UTC. |
 | Provider limits | `concurrency` (1 live; 8 demo), `spacing_seconds` (5 live; 0 demo), `daily_requests` (1,000 offline/sandbox default), `monthly_requests` (31,000 offline/sandbox default), `batch_size` (50 Booking and demo; 1 Google), `max_adults` (50), `max_nights` (90). Set any stricter provider/account limits explicitly; these occupancy/duration defaults are local ceilings, not a promise of API support. |
 | Google policy | `calendar_days` defaults to 0 (disabled); use a validated contiguous batch length up to 365. `allow_cache` is false by default. |
 | Estimates | `request_seconds` (assumed worker time; 5 live, 1 demo), optional `request_cost_micros` (millionths of the account billing currency per request, not the quote currency). |
 | Authorization | `retention_authorized` is mandatory for paid production sources. Set it only after confirming the permitted purpose and retention with each provider and any upstream licensors. |
+
+### Market profiles and provider contracts
+
+Omit `market` to use `nl`, or specify a lowercase two-letter country such as `"gb"`. The object form lets you set `country` (also defaults to `nl`) and, for Google-only profiles, `language` (`en` or `zh-cn`, for example). Omit `language` to leave it to the provider. These are shopper settings, not property locations. The default ID is `<country>/<currency>` or `<country>/<currency>/<language>` with an explicit language. Country, language, and currency are immutable for an existing profile ID. Use a new ID to change any of them so old and new observations are not mixed.
+
+This fragment defines an English-language Google profile for the Netherlands and attaches the account's quota and request spacing. Add your own `properties` mappings. Supply the retention attestation only after confirming your agreement permits this use.
+
+```json
+{
+  "profiles": [{"providers": ["google"], "market": {"country": "nl", "language": "en"}}],
+  "contracts": {
+    "google-account": {
+      "provider": "google",
+      "policy": {"daily_requests": 100, "monthly_requests": 2000, "spacing_seconds": 10}
+    }
+  },
+  "providers": {"google": {"contract": "google-account", "concurrency": 1}}
+}
+```
+
+A contract extends a built-in adapter's defaults with any of the provider settings listed above. The provider entry may supply settings the contract leaves out, but may not repeat or override contract fields. Without a contract, settings go directly in the provider entry as before. Both sources count toward the explicit production caps and retention attestation. Contracts do not register new adapters, supply credentials, or create separate quota pools. The quota remains shared by all profiles of the provider.
 
 ## Scheduling and quota
 
@@ -62,7 +84,7 @@ The coordinator forks eight worker slots. Each process incarnation has a UUID an
 
 | Channel | Publisher → consumer | Payload in addition to `version`, `type`, `worker_id` |
 | --- | --- | --- |
-| `job` | coordinator → worker | `request_id`, `lease_token`, `reserved_at`, `lease_until`, `provider`, `profile_id`, `kind` (`stay` or `calendar`), `market`, `currency`, `jobs` (internal job ID, listing ID, arrival, departure, guests, nights) |
+| `job` | coordinator → worker | `request_id`, `lease_token`, `reserved_at`, `lease_until`, `provider`, `profile_id`, `kind` (`stay` or `calendar`), `market` (country), `market_language` (nullable), `currency`, `jobs` (internal job ID, listing ID, arrival, departure, guests, nights) |
 | `result` / type `result` | worker → coordinator | `request_id`, `lease_token`, `started_at_ms`, `observed_at`, `observations` (job ID, availability, minor units, currency, tax, provenance, cache state, optional upstream timestamp) |
 | `result` / type `error` | worker → coordinator | `request_id`, `lease_token`, normalized `failure`, optional `http_status`, `retry_after` in seconds, and `started_at_ms` if dispatched |
 | `heartbeat` | worker → coordinator | Active `request_id` and `lease_token`, or neither while idle; latest heartbeat may overwrite an unread heartbeat |

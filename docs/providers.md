@@ -14,6 +14,8 @@ Set `SERPAPI_KEY`. Use a property token from the documented [property details AP
 
 The [Price Calendar API](https://serpapi.com/google-hotels-price-calendar-api) documents contiguous ranges of one-night arrival dates, with adults, market and currency, and may omit dates Google Hotels has no price for. A nonzero `calendar_days` opts into this endpoint when authorized. TRACE accepts only matching per-date currency and explicit after-tax totals. An omitted date or display-only price falls back to a dated one-night detail request; it is not interpolated. Review [SerpApi's terms](https://serpapi.com/legal), your account terms, and applicable upstream data-use rights. Google Hotel Prices integrations that submit a hotel's own inventory are not a competitor price feed.
 
+For a Google-only profile with an explicit market language, TRACE sends it as `hl` and requires it to match the echoed search parameters. Verify the echo for each endpoint you enable before relying on localized collection.
+
 By default, TRACE sets `no_cache=true`. An upstream creation time before the request was reserved is recorded as `cached` even when fetching was requested. When cache is allowed and freshness is not established by the request, TRACE reports `unknown` unless an older timestamp identifies a cache hit. Unknown results without an upstream timestamp do not advance freshness. The API may report cache hits as free; TRACE budgets them conservatively as attempts.
 
 ## Other sources

@@ -100,7 +100,7 @@ def run(args)
   if %w[query status capacity attempts history observations nightly changes presets audit].include?(command)
     raise 'Database does not exist' unless File.file?(path)
     db = TraceStore.new(path, readonly: true)
-    reports = TraceReports.new(db) if db.schema_version == TraceStore::VERSION
+    reports = TraceReports.new(db) if db.schema_version >= 2
   end
   if command == 'status'
     time = Time.now.utc

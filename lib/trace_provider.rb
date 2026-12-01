@@ -133,13 +133,14 @@ class TraceProvider < Provider
     engine = calendar ? 'google_hotels_price_calendar' : 'google_hotels'
     params = dates.merge('engine' => engine, 'property_token' => first['listing'], 'gl' => market,
       'currency' => @currency, 'adults' => first['guests'], 'children' => 0)
+    params['hl'] = @options['market_language'] if @options['market_language']
     uri = URI('https://serpapi.com/search.json')
     uri.query = URI.encode_www_form(params.merge('api_key' => @key, 'no_cache' => !@options['allow_cache']))
     data = request(uri, Net::HTTP::Get.new(uri))
     metadata = data['search_metadata']
     echoed = data['search_parameters']
     raise InvalidResponse unless metadata.is_a?(Hash) && metadata['status'] == 'Success' && echoed.is_a?(Hash)
-    # SerpApi may omit default children=0. Other itinerary parameters must match.
+    # SerpApi may omit default children=0. All other sent scope parameters must match.
     params.each do |key, value|
       next if key == 'children' && !echoed.key?(key)
       raise InvalidResponse unless echoed[key].to_s == value.to_s
