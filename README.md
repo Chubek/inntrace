@@ -1,0 +1,69 @@
+# InnTRACE
+
+InnTRACE surveys preset competitors and preserves the price offered for each arrival, adult guest count and stay length. A Ruby worker plans 365 arrival dates × 8 occupancies × 7 lengths per property, then collects the observations its request budget permits. SQLite holds both the work queue and the price history.
+
+## Try it locally
+
+Use Ruby 3.1+ and the SQLite 3.35+ command-line program on your PATH. The scaffold runs with Ruby’s standard libraries.
+
+```sh
+ruby test/check.rb
+ruby inntrace.rb plan
+ruby inntrace.rb ingest 4
+today=$(date -u +%F)
+ruby inntrace.rb query "$today" "$today" 4 2 demo-alder demo-birch
+```
+
+On a fresh demo database the first request covers both sample properties for four adults and two nights arriving today. Demo prices are synthetic. Run `ruby inntrace.rb work` for continuous ingestion. Stop with Ctrl-C and run it again to resume. For scheduled jobs, `ingest N` performs up to N requests and exits when quota, cooldown or available work limits the batch. One local worker owns the database at a time.
+
+## Configure a survey
+
+Create `properties.json` using the shape of `properties.example.json`. Keys identify competitors in queries. Values are provider listing IDs encoded as strings. Each database tracks one provider and market. Use stable keys and distinct listing IDs. Removing a property from the preset stops further collection when the worker replans and preserves its history. Restart to pick up configuration changes immediately.
+
+| Setting | Meaning |
+| --- | --- |
+| INNTRACE_PROVIDER | demo (default), booking-sandbox, booking, or google |
+| INNTRACE_PROPERTIES | Path to the preset JSON file. Defaults to properties.json for live sources |
+| INNTRACE_DB | Database path. Defaults to a provider-named file in the project root |
+| INNTRACE_MARKET | Shopper country in lowercase, default nl |
+| INNTRACE_SPACING | Minimum seconds between request starts, default 5 live or 0 demo |
+| INNTRACE_DAILY_REQUESTS | Daily UTC request cap per database, default 1000. Set according to your account allocation and cost |
+
+**Booking.com.** Set BOOKING_AFFILIATE_ID and BOOKING_TOKEN for Demand API v3.1. Use booking-sandbox with its test listings to validate credentials. The worker searches up to ten matching listings together and stores the returned cheapest matching stay’s total in EUR. The public guidance advises against caching price and availability. Confirm your agreement covers historical competitive analysis before selecting production. [Search API](https://developers.booking.com/demand/docs/open-api/demand-api/accommodations/accommodations/search) · [Pricing and caching FAQ](https://developers.booking.com/demand/docs/migration-guide/v3/migration-faqs)
+
+**Google Hotels.** Set SERPAPI_KEY and use a Google Hotels property token as the listing ID. This adapter obtains Google Hotels results through SerpApi and reads the tax-inclusive total for the trip. Google’s official Hotel Prices integration delivers partners’ inventory to Google. [Property details API](https://serpapi.com/google-hotels-property-details) · [Google Hotel Prices delivery modes](https://developers.google.com/hotels/hotel-prices/dev-guide/delivery-mode)
+
+**Tripadvisor.** Set TRIPADVISOR_KEY and run `ruby inntrace.rb tripadvisor LOCATION_ID` to check a listing’s identity, name and address. The public Content API documents location details and reviews. Historical stay pricing requires a source with dated occupancy-specific offers. [Content API overview](https://tripadvisor-content-api.readme.io/reference/overview)
+
+Example Booking.com sandbox run after exporting credentials and configuring presets:
+
+```sh
+export INNTRACE_PROVIDER=booking-sandbox
+ruby inntrace.rb ingest 1
+ruby inntrace.rb work
+```
+
+## Refresh policy and coverage
+
+Arrivals run from today in UTC through today + 364 days. Checkout can extend beyond that window. The worker adds the new farthest arrival each UTC day and preserves expired stays. All quotes assume adults, one room and EUR. The queue first selects the oldest due time, then the earliest arrival and shortest refresh interval. Equal itineraries can share a Booking.com request.
+
+Guest counts 1–8 have base intervals of **48, 30, 42, 24, 72, 36, 96, 60 hours**. Lengths 1–7 multiply those intervals by **1.15, 1, 1.5, 2, 3, 4, 5**. At observation time the worker multiplies again by **1** for arrivals within 7 days, **3** for 8–30, **7** for 31–90, or **14** beyond 90 days. Four adults arriving tomorrow for two nights refresh in 24 hours. The same stay three months out refreshes in 14 days.
+
+The initial survey requires 20,440 itinerary requests for one property. Ten Booking.com properties can share that many requests when their schedules align. At 1,000 requests per day, the initial pass alone requires at least 21 days for a single property. Budget, batch alignment and failed requests determine actual freshness. The worker charges failed attempts against quota, persists backoff, and honors HTTP Retry-After on throttling. Use one database per account allocation or divide shared quota across workers.
+
+## Storage and analysis
+
+The property table preserves listing identity. Each stay row identifies a property, arrival, adult count and length. Every successful refresh appends an observation with a UTC timestamp and integer EUR cents. A null total records a completed search with no matching offer. A failed request reschedules work without changing the last observation. Quote storage and rescheduling commit together.
+
+The price_changes view gives the initial observation and every change in amount or availability, including the previous amount and timestamp. Select a single stay to compare repeated observations, or hold arrival and guests constant to compare lengths. For a multi-night quote, total divided by nights is an average. One-night searches provide the directly observed nightly price.
+
+```sql
+SELECT s.property_id, s.arrival, s.guests, s.nights,
+       datetime(c.observed, 'unixepoch') AS observed_utc,
+       c.prior_cents, c.total_cents
+FROM price_changes c JOIN stay s ON s.id = c.stay_id
+WHERE s.property_id = 'demo-alder'
+ORDER BY c.observed DESC, s.arrival LIMIT 20;
+```
+
+The query command returns one result per arrival in the inclusive range, using the latest available state of each specified property. It excludes unobserved stays and latest no-offer states. Dates with no qualifying prices have no row. The output includes sample size and oldest included quote time so partial coverage and stale quotes are visible. P40 and P50 linearly interpolate sorted stay totals at zero-based rank (count − 1) × percentile. A gap strictly below EUR 5 selects P40, otherwise P50. All reported prices are whole-stay EUR.
