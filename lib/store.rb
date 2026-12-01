@@ -2,6 +2,7 @@ require 'json'
 require 'open3'
 require 'date'
 require 'time'
+require 'tmpdir'
 
 class Store
   # Keep in sync with PRAGMA user_version in sql/schema.sql.
@@ -12,10 +13,16 @@ class Store
   COMBINATIONS = GUEST_HOURS.size * LENGTH_FACTOR.size
   MAX_CENTS = 2**63 - 1
 
-  def initialize(path, readonly: false)
+  def initialize(path, readonly: false, initialize_schema: true)
     @path = File.expand_path(path)
     @readonly = readonly
-    sql(File.read(File.join(__dir__, '../sql/schema.sql'))) unless readonly
+    return if readonly || !initialize_schema
+    raise 'Use the TRACE engine with this database' if schema_version > SCHEMA_VERSION
+    sql(File.read(File.join(__dir__, '../sql/schema.sql')))
+  end
+
+  def schema_version
+    sql('PRAGMA user_version').first.fetch('user_version')
   end
 
   # Encode external text as SQL text literals without exposing CLI dot commands.
@@ -25,8 +32,9 @@ class Store
 
   def sql(statement)
     flags = @readonly ? ['-readonly'] : []
-    out, err, status = Open3.capture3('sqlite3', '-batch', '-bail', '-json', *flags, @path,
-      stdin_data: ".timeout 5000\nPRAGMA foreign_keys=ON;\n#{statement}\n")
+    sqlite_env = {'SQLITE_TMPDIR' => ENV.fetch('SQLITE_TMPDIR', Dir.tmpdir)}
+    out, err, status = Open3.capture3(sqlite_env, 'sqlite3', '-init', '/dev/null', '-batch', '-bail', '-json', *flags, @path,
+      stdin_data: ".timeout 5000\nPRAGMA foreign_keys=ON;\nPRAGMA synchronous=FULL;\n#{statement}\n")
     raise err.strip unless status.success?
     out.empty? ? [] : JSON.parse(out)
   end

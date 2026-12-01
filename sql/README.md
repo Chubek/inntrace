@@ -1,3 +1,18 @@
-# Database and query
+# SQLite schema and migration
 
-schema.sql initializes the property registry, stay queue, observations, change view and worker quota, stamps the schema revision in PRAGMA user_version and refreshes the cadence view so a populated database migrates in place. query.sql calculates the two continuous percentiles for each arrival and applies the EUR 5 rule. history.sql groups successive confirmations of each price or availability change for one selected stay. nightly.sql selects the latest priced one-night total per property and arrival in a range. changes.sql lists each price or availability change for a single stay. presets.sql summarizes planned and observed stay counts per configured property over the caller's UTC window. audit.sql reports a read-only collection state and integrity snapshot for that window. The Ruby CLI supplies validated numeric parameters and encoded text arguments.
+`schema.sql` is the legacy v1 schema. `002_trace.sql` is a one-time migration executed inside `BEGIN IMMEDIATE`, gated by `PRAGMA user_version`. Fresh or unstamped databases also install any missing legacy tables in that transaction. The migration checks foreign keys and reconciles imported observation counts before committing v2; a failure leaves the previous schema and data intact. Use `inntrace.rb migrate`, not a standalone shell invocation of the SQL file.
+
+| Tables | Purpose |
+| --- | --- |
+| `canonical_property`, `provider_listing` | Stable property keys and immutable provider/listing mappings. |
+| `itinerary` | Immutable property, arrival, adult count, and night count; generated departure. |
+| `survey_profile`, `survey_stream`, `survey_target` | Market/currency and occupancy scope, persistent coverage rotation per provider/profile, and current listing membership. |
+| `survey_job` | One schedule per itinerary/listing/profile. Stores eligibility, due time, retry and lease state, and most recent known offer/freshness. |
+| `ingestion_run`, `worker_health` | Supervisor lifetimes and latest per-slot health. |
+| `provider_control` | Provider-wide UTC counters, dispatch spacing, and circuit state. |
+| `request_attempt`, `attempt_job` | Every reserved attempt and all leased itinerary jobs, including partial, expired, and interrupted requests. |
+| `quote_observation`, `quote_changes` | Append-only normalized observations (including repeated and cached results) and price, availability, or tax change events. |
+
+Observation IDs allow multiple observations in one second without inventing timestamps. Composite foreign keys tie quotes to their itinerary job, provider, profile and attempt. The attempt link is null for imports; those rows carry `legacy_v1` provenance, unknown tax/cache treatment, and the previous system's EUR amounts and no-offer semantics (including any omissions that version treated as no offers). Legacy code cannot reconstruct historical attempts or counters not previously recorded. Only the last known legacy daily usage is imported into the corresponding monthly counter; check remaining account quota with the provider before resuming live collection. Unrecognized legacy sources/contexts are kept separately. The v1 tables are retained for compatibility, but are no longer updated by the TRACE engine.
+
+`history.sql`, `changes.sql`, `nightly.sql`, `query.sql`, `coverage.sql`, `presets.sql`, and `audit.sql` support legacy read-only reports. With v2, `query.sql` and `nightly.sql` operate on temporary views constrained to one EUR provider/profile. See `lib/trace_reports.rb` for v2 coverage and history queries. Filter v2 history by `survey_job.itinerary_id`, `provider`, and `profile_id`, and order events by `(observed_at, id)`.

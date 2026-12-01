@@ -1,0 +1,26 @@
+{
+  "request_id": "0123456789abcdef0123456789abcdef",
+  "data": [
+    {
+      "id": 10004,
+      "currency": {"accommodation": "EUR", "booker": "EUR"},
+      "products": [
+        {"id": "1000420_95127794_2_0_0", "maximum_occupancy": {"adults": 3, "children": null, "total": 3}, "number_available": 2}
+      ],
+      "recommendation": {
+        "price": {
+          "base": {"accommodation_currency": 1081.49, "booker_currency": 1081.49},
+          "display": {"accommodation_currency": 1189.2, "booker_currency": 1189.2},
+          "total": {"accommodation_currency": 1260.52, "booker_currency": 1260.52}
+        },
+        "products": [{"id": "1000420_95127794_2_0_0", "number_of_adults": 2, "children": []}]
+      }
+    },
+    {
+      "id": 10005,
+      "currency": {"accommodation": "EUR", "booker": "EUR"},
+      "products": [],
+      "recommendation": null
+    }
+  ]
+}

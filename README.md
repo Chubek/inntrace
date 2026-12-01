@@ -1,90 +1,49 @@
 # InnTRACE
 
-InnTRACE surveys preset competitors and preserves the price offered for each arrival, adult guest count and stay length. A Ruby worker plans 365 arrival dates × 8 occupancies × 7 lengths per property, then collects the observations its request budget permits. SQLite holds both the work queue and the price history.
+InnTRACE continuously surveys competing accommodation properties. It records whole-stay prices and availability for each arrival, adult count, and stay length without replacing older observations. A Ruby coordinator and eight Ruby ingestion workers collect quotes; SQLite is the durable queue, history, and operational ledger. Statistical reports are optional and do not drive ingestion.
 
-## Try it locally
+## Run the offline survey
 
-Use Ruby 3.1+ and the SQLite 3.35+ command-line program on your PATH. The scaffold runs with Ruby’s standard libraries.
+Use Linux with `/dev/shm` mounted as tmpfs, Ruby 3.1+, and the SQLite 3.38+ CLI with JSON support. No gems or network credentials are required for `demo`. The ten included listings and their prices are synthetic.
 
 ```sh
-ruby test/check.rb
-ruby inntrace.rb plan
-ruby inntrace.rb ingest 4
+export INNTRACE_DB="$PWD/demo.sqlite3"
+ruby test/all.rb
+ruby inntrace.rb plan          # no provider calls
+ruby inntrace.rb ingest 4      # reserve up to four requests, then drain and exit
+ruby inntrace.rb work          # continuous ingestion; stop with Ctrl-C or SIGTERM
+```
+
+In another terminal, with the same database setting:
+
+```sh
 ruby inntrace.rb status
+ruby inntrace.rb capacity
+ruby inntrace.rb attempts 20
 ruby inntrace.rb audit
-today=$(date -u +%F)
-ruby inntrace.rb history demo-alder "$today" 4 2
-ruby inntrace.rb query "$today" "$today" 4 2 demo-alder demo-birch
-```
-
-On a fresh demo database the first request covers all ten sample properties for four adults and two nights arriving today. Demo prices are synthetic. Run `ruby inntrace.rb work` for continuous ingestion. Stop with Ctrl-C and run it again to resume. For scheduled jobs, `ingest N` performs up to N requests and waits out the minimum spacing between requests in the same batch. It exits when a persisted wait, quota, available work, or midnight UTC limits the batch. One local worker owns the database at a time. When idle, the continuous worker sleeps until the next due stay, the end of a provider wait, or the daily budget reset. It wakes at midnight UTC to extend the survey, even during a longer cooldown. Waits of at least a minute print the next wake time and reason.
-
-## Configure a survey
-
-Create `properties.json` using the shape of `properties.example.json`. Keys identify competitors in queries. Values are provider listing IDs encoded as strings. Each database tracks one provider and market. Use stable keys and distinct listing IDs. Removing a property from the preset stops further collection when the worker replans and preserves its history. Restart to pick up configuration changes immediately.
-
-The default demo provider reads `properties.example.json`. Its ten IDs (`1001`–`1010`) are synthetic and exercise the ten-listing Booking.com batch limit; they are not live provider identifiers. Copy the file’s flat shape and replace the values with verified IDs or tokens for the selected provider before running a live survey.
-
-| Setting | Meaning |
-| --- | --- |
-| INNTRACE_PROVIDER | demo (default), booking-sandbox, booking, or google |
-| INNTRACE_PROPERTIES | Path to the preset JSON file. Defaults to properties.json for live sources |
-| INNTRACE_DB | Database path. Defaults to a provider-named file in the project root |
-| INNTRACE_MARKET | Shopper country in lowercase, default nl |
-| INNTRACE_SPACING | Minimum seconds between request starts, default 5 live or 0 demo |
-| INNTRACE_DAILY_REQUESTS | Daily UTC request cap per database, default 1000. Set according to your account allocation and cost |
-
-**Booking.com.** Set BOOKING_AFFILIATE_ID and BOOKING_TOKEN for Demand API v3.1. Use booking-sandbox with its test listings to validate credentials. The worker searches up to ten matching listings together and stores the returned cheapest matching stay’s total in EUR. The public guidance advises against caching price and availability. Confirm your agreement covers historical competitive analysis before selecting production. [Search API](https://developers.booking.com/demand/docs/open-api/demand-api/accommodations/accommodations/search) · [Pricing and caching FAQ](https://developers.booking.com/demand/docs/migration-guide/v3/migration-faqs)
-
-**Google Hotels.** Set SERPAPI_KEY and use a Google Hotels property token as the listing ID. This adapter obtains Google Hotels results through SerpApi and reads the tax-inclusive total for the trip. Google’s official Hotel Prices integration delivers partners’ inventory to Google. [Property details API](https://serpapi.com/google-hotels-property-details) · [Google Hotel Prices delivery modes](https://developers.google.com/hotels/hotel-prices/dev-guide/delivery-mode)
-
-**Tripadvisor.** Set TRIPADVISOR_KEY and run `ruby inntrace.rb tripadvisor LOCATION_ID` to check a listing’s identity, name and address. The public Content API documents location details and reviews. Historical stay pricing requires a source with dated occupancy-specific offers. [Content API overview](https://tripadvisor-content-api.readme.io/reference/overview)
-
-Example Booking.com sandbox run after exporting credentials and configuring presets:
-
-```sh
-export INNTRACE_PROVIDER=booking-sandbox
-ruby inntrace.rb ingest 1
-ruby inntrace.rb work
-```
-
-## Refresh policy and coverage
-
-Arrivals run from today in UTC through today + 364 days. Checkout can extend beyond that window. The planner checks which arrival dates already have all 56 guest-count and stay-length combinations. After a normal UTC day rollover it adds 56 stays per active property. After downtime it fills missing dates and any gaps within partially planned dates. The command reports how many stays it added. Expired stays remain available for historical analysis. All quotes assume adults, one room and EUR. The queue normally selects the oldest due time, breaking ties by earliest arrival and shortest refresh interval. Every fourth request gives a previously observed stay first choice if its refresh is due. If none qualifies, the worker continues surveying. The rotation survives restarts and UTC day changes. Equal itineraries can share a Booking.com request.
-
-Guest counts 1–8 have base intervals of **48, 30, 42, 24, 72, 36, 96, 60 hours**. Lengths 1–7 multiply those intervals by **1.15, 1, 1.5, 2, 3, 4, 5**. The applicable interval also depends on the time until arrival. Multiply by **1** for arrivals within 7 days, **3** for 8–30, **7** for 31–90, or **14** beyond 90 days. The worker schedules the first instant the quote will be old enough under the interval in effect then. Windows open at midnight UTC, and the multipliers are growth caps rather than a fixed interval for the whole window. For example, a two-night quote for four adults collected at noon eight days before arrival is due 24 hours later, at noon seven days before arrival. Fractional-hour factors are rounded once to whole seconds before scheduling, so a 55.2-hour interval is exactly 198,720 seconds. Planning also brings existing future refreshes onto this cadence and preserves pending retries.
-
-The initial survey requires 20,440 itinerary requests for one property. Ten Booking.com properties can share that many requests when their schedules align. At 1,000 requests per day, the initial pass alone requires at least 21 days for a single property. Budget, batch alignment and failed requests determine actual freshness. The worker charges failed attempts against quota, persists backoff, and honors HTTP Retry-After on throttling. Authentication failures, throttling, HTTP 408 or 5xx responses, and common connection failures pause the whole survey. Repeated failures across different stays or worker restarts double the shared wait from one minute up to one hour. A longer Retry-After takes precedence. A successful quote or confirmed no-offer response resets the streak. An itinerary-specific error delays the affected batch while other stays remain eligible. A malformed or incomplete response, including a fractional or negative total, is treated the same way: the reserved request counts against quota, the batch is rescheduled, and the last quote is unchanged. Use one database per account allocation or divide shared quota across workers.
-
-Run `ruby inntrace.rb status` during collection to see coverage for each active property in the rolling window. It reports planned, observed, unseen, currently priced, latest no-offer, due, and awaiting-retry stay counts, plus the latest successful observation time. Due and retry counts can overlap. Status, query and the read-only reports below open the existing database read-only and use no provider quota.
-
-## Storage and analysis
-
-The property table preserves listing identity. Each stay row identifies a property, arrival, adult count and length. Every successful refresh appends an observation with a UTC timestamp and integer EUR cents. If two checks for one stay finish in the same second, the later observation is stamped one second after the earlier one so neither check is lost. A null total records a completed search with no matching offer. A failed request reschedules work without changing the last observation. Quote storage and rescheduling commit together.
-
-Use `ruby inntrace.rb history PROPERTY ARRIVAL GUESTS NIGHTS` to trace a single stay, including arrivals in the past and properties removed from the preset. Each JSON row groups consecutive successful checks that returned the same whole-stay EUR total or no offer. It gives the first and last times that result was observed and the number of confirming checks. The change in EUR compares consecutive priced results. A transition through no offer has a null change. An empty array means the selected stay has no recorded observations. Reading history uses no provider quota.
-
-The price_changes view gives the initial observation and every change in amount or availability, including the previous amount and timestamp. Select a single stay to compare repeated observations, or hold arrival and guests constant to compare lengths. For a multi-night quote, total divided by nights is an average. One-night searches provide the directly observed nightly price.
-
-```sql
-SELECT s.property_id, s.arrival, s.guests, s.nights,
-       datetime(c.observed, 'unixepoch') AS observed_utc,
-       c.prior_cents, c.total_cents
-FROM price_changes c JOIN stay s ON s.id = c.stay_id
-WHERE s.property_id = 'demo-alder'
-ORDER BY c.observed DESC, s.arrival LIMIT 20;
-```
-
-The following read-only commands expose the same history and the collection state without using provider quota:
-
-```sh
-ruby inntrace.rb nightly "$today" "$today" 4 demo-alder demo-birch
-ruby inntrace.rb changes demo-alder "$today" 4 2
 ruby inntrace.rb presets
-ruby inntrace.rb audit
-ruby inntrace.rb providers
+today=$(date -u +%F)
+ruby inntrace.rb observations demo-alder "$today" 1 1
+ruby inntrace.rb history demo-alder "$today" 1 1
+ruby inntrace.rb changes demo-alder "$today" 1 1
+ruby inntrace.rb nightly "$today" "$today" 1 demo-alder demo-birch
+ruby inntrace.rb query "$today" "$today" 1 1 demo-alder demo-birch
 ```
 
-`nightly FROM THROUGH GUESTS PROPERTY...` returns the latest priced one-night total per property and arrival in the range, omitting a stay whose latest check found no offer. `changes PROPERTY ARRIVAL GUESTS NIGHTS` lists each price or availability change for a single stay with the previous amount; the change is null for the first observation and any transition through no offer. `presets` summarizes planned and observed stay counts for each configured property, including inactive ones, over the same UTC rolling window as `status`. `audit` reports the schema version, survey profile, quota and cooldown state, rotation turn, active and inactive property counts, planned and observed stays, and integrity checks for missing stay combinations, orphan observations and malformed rows. Its `issues` array is empty when the database passes; normal quota, cooldown and retry states are reported rather than treated as errors. `providers` lists the supported provider names. The database-backed commands are backed by sql/nightly.sql, sql/changes.sql, sql/presets.sql and sql/audit.sql; they open the database read-only and need no credentials.
+`ingest` starts the same eight-worker engine as `work`. It exits when the attempt limit is reached, the UTC day changes, or there is no eligible work other than normal request spacing. It may make fewer requests than specified. `status` reports coverage by provider, profile, property, arrival, adult count, and stay length, along with queue depth, quota use, circuits, and worker heartbeats. `capacity` estimates demand and highlights shortfalls; it does not raise quotas. Reports are read-only and use no provider quota.
 
-The query command returns one result per arrival in the inclusive range, using the latest available state of each specified property. It excludes unobserved stays and latest no-offer states. Dates with no qualifying prices have no row. The output includes sample size and oldest included quote time so partial coverage and stale quotes are visible. P40 and P50 linearly interpolate sorted stay totals at zero-based rank (count − 1) × percentile. A gap strictly below EUR 5 selects P40, otherwise P50. All reported prices are whole-stay EUR.
+## Configure competitors and providers
+
+Copy [`trace.example.json`](trace.example.json) to `trace.json`, edit the property keys, provider listing IDs and profiles, and set `INNTRACE_CONFIG` and `INNTRACE_DB`. A property key represents a hotel independently of each provider's listing. The same canonical key can have one current listing per configured provider. Arrivals cover today UTC through today + 364 days; defaults are 1–8 adults and 1–7 nights, one room, no children. Checkout may fall beyond the arrival window. Removing property listings or dimensions stops polling them after restart/replan but retains their observations.
+
+The older single-provider configuration still works: `INNTRACE_PROVIDER` (`demo`, `booking-sandbox`, `booking`, or `google`), `INNTRACE_PROPERTIES` (flat listing map, as in [`properties.example.json`](properties.example.json)), `INNTRACE_MARKET` (default `nl`), `INNTRACE_SPACING`, `INNTRACE_DAILY_REQUESTS`, and `INNTRACE_MONTHLY_REQUESTS`. Without `INNTRACE_DB`, the database defaults to `<provider>.sqlite3` in the project root, or `trace.sqlite3` when `INNTRACE_CONFIG` is set. Use `ruby inntrace.rb migrate` to upgrade an existing file in place, after backing it up. `plan`, `ingest`, and `work` also migrate before writing.
+
+**Do not enable live collection until your provider agreement authorizes competitive rate shopping and historical retention.** Production Booking.com and SerpApi require credentials, explicit daily and monthly caps, and `retention_authorized: true` (or `INNTRACE_RETENTION_AUTHORIZED=yes` in single-provider mode). This is an operator attestation, not a license check. See [Provider contracts and live validation](docs/providers.md) for credential names, known capabilities, and unresolved vendor access.
+
+## Price and history semantics
+
+A one-night quote is a directly observed nightly price; a multi-night quote is an actual whole-stay total, never nightly price × nights. UTC observation time is distinct from arrival and departure. Where available, the upstream collection time and cache classification are kept separately. A failed request or a missing date/listing does not prove that the hotel is unavailable. Confirmed no-offer observations have no amount; failed attempts leave previous observations intact. Amounts are integer minor units with an explicit currency and tax status.
+
+`observations` returns raw normalized history; `changes` reports changes in price, availability, or tax treatment. `history` groups consecutive identical observations within a provider/listing/profile. These commands include cached observations and distinguish them from fresh ones. Use `INNTRACE_REPORT_PROVIDER` and `INNTRACE_REPORT_PROFILE` to narrow history or attempts. `query` and `nightly` retain their existing EUR output and require those filters when more than one EUR stream matches. `query` uses the latest eligible quote per property and arrival; it chooses P40 when P50 − P40 is strictly below EUR 5, otherwise P50. Neither report mixes currencies or provider streams.
+
+See the [user manual](docs/manual.md) for a worked survey, report interpretation, the command reference, and troubleshooting. The [operations guide](docs/trace-operations.md) covers deployment, scheduling, and IPC. See also the [SQL notes](sql/README.md) and [test instructions](test/README.md).

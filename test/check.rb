@@ -235,39 +235,7 @@ end
 Dir.mktmpdir do |dir|
   path = File.join(dir,'idle.sqlite3')
   db = Store.new(path)
-  start = Time.utc(2027,1,1,23,50)
-  midnight = Time.utc(2027,1,2).to_i
   keys = {'alder'=>'1'}
-  file = File.join(dir,'properties.json')
-  File.write(file,JSON.generate(keys))
-  db.plan(keys,'demo/nl/desktop/EUR/one-room',start.to_date,start.to_i)
-  # Exhausted today; a persisted cooldown also extends five minutes into tomorrow.
-  db.sql("UPDATE quota SET day='2027-01-01', used=1, resume_at=#{midnight+300}")
-  # Run the continuous command with a process-local clock so an overnight wait is instantaneous.
-  worker = <<~'RUBY'
-    require_relative 'inntrace'
-    clock = Time.utc(2027,1,1,23,50)
-    sleeps = 0
-    Time.define_singleton_method(:now) { clock }
-    define_singleton_method(:sleep) do |seconds|
-      sleeps += 1
-      raise 'Unexpected repeated polling' if sleeps > 3
-      clock += seconds
-      puts "test wake #{clock.to_i}"
-      exit if clock >= Time.utc(2027,1,3)
-    end
-    run(['work'])
-  RUBY
-  env = {'INNTRACE_DB'=>path,'INNTRACE_PROVIDER'=>'demo','INNTRACE_PROPERTIES'=>file,
-         'INNTRACE_MARKET'=>'nl','INNTRACE_DAILY_REQUESTS'=>'1','INNTRACE_SPACING'=>'0'}
-  out, err, status = Open3.capture3(env,RbConfig.ruby,'-e',worker,chdir: ROOT)
-  check(status.success?,err)
-  wakes = out.scan(/^test wake (\d+)$/).flatten.map(&:to_i)
-  check(wakes == [midnight,midnight+300,midnight+86400],'worker polled during quota or cooldown wait')
-  check(db.sql('SELECT DISTINCT observed FROM observation') == [{'observed'=>midnight+300}],
-    'worker did not resume at the cooldown deadline')
-  check(db.sql('SELECT count(*) AS n FROM stay').first['n'] == 20440+56,'missed midnight planning')
-
   # With spare quota, wait for the nearest active in-window stay.
   today = Time.now.utc.to_date
   now = Time.now.to_i
@@ -312,41 +280,6 @@ check(Provider.shared_failure?(Provider::HTTPError.new(Net::HTTPBadGateway.new('
   'upstream server failure should trigger a provider wait')
 check(!Provider.shared_failure?(Provider::HTTPError.new(Net::HTTPBadRequest.new('1.1','400','bad request'))),
   'bad itinerary incorrectly classified as an outage')
-Dir.mktmpdir do |dir|
-  path = File.join(dir,'spacing.sqlite3')
-  worker = <<~'RUBY'
-    require_relative 'inntrace'
-    overnight = ARGV.first == 'overnight'
-    clock = overnight ? Time.utc(2027,1,1,23,59,58) : Time.utc(2027,1,1,12) + 0.75
-    expected_sleeps = overnight ? [2] : [5.25, 5]
-    Time.define_singleton_method(:now) { clock }
-    define_singleton_method(:sleep) do |seconds|
-      raise "Unexpected spacing delay: #{seconds}" unless seconds == expected_sleeps.shift
-      clock += seconds
-    end
-    run(['ingest','3'])
-    run(['ingest','3']) unless overnight # A new run must respect persisted spacing.
-    raise 'A spacing wait was skipped' unless expected_sleeps.empty?
-  RUBY
-  env = {'INNTRACE_DB'=>path,'INNTRACE_PROVIDER'=>'demo','INNTRACE_MARKET'=>'nl',
-         'INNTRACE_PROPERTIES'=>File.join(ROOT,'properties.example.json'),
-         'INNTRACE_DAILY_REQUESTS'=>'10','INNTRACE_SPACING'=>'5'}
-  out, err, status = Open3.capture3(env,RbConfig.ruby,'-e',worker,chdir: ROOT)
-  check(status.success?,err)
-  check(out.scan(/^Observed /).size == 3,'bounded ingest did not honor the request limit or persisted spacing')
-  db = Store.new(path, readonly: true)
-  check(db.sql('SELECT used, resume_at FROM quota').first.values_at('used','resume_at') ==
-    [3,Time.utc(2027,1,1,12).to_i+16],'spacing deadline or reserved quota lost')
-
-  overnight_path = File.join(dir,'overnight.sqlite3')
-  out, err, status = Open3.capture3(env.merge('INNTRACE_DB'=>overnight_path),
-    RbConfig.ruby,'-e',worker,'overnight',chdir: ROOT)
-  check(status.success?,err)
-  check(out.scan(/^Observed /).size == 1,'bounded ingest continued beyond its planned UTC day')
-  overnight_db = Store.new(overnight_path, readonly: true)
-  check(overnight_db.sql('SELECT day, used, resume_at FROM quota').first.values_at('day','used','resume_at') ==
-    ['2027-01-01',1,Time.utc(2027,1,2).to_i+3],'midnight changed a persisted spacing deadline or quota')
-end
 Dir.mktmpdir do |dir|
   path = File.join(dir,'percentiles.sqlite3')
   db = Store.new(path)

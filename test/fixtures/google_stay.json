@@ -1,0 +1,16 @@
+{
+  "search_metadata": {"status": "Success", "created_at": "2026-03-01 10:00:00 UTC"},
+  "search_parameters": {
+    "engine": "google_hotels",
+    "property_token": "fixture-property",
+    "check_in_date": "2026-03-07",
+    "check_out_date": "2026-03-10",
+    "adults": 2,
+    "gl": "nl",
+    "currency": "EUR"
+  },
+  "property_token": "fixture-property",
+  "rate_per_night": {"extracted_after_taxes_fees": 120},
+  "total_rate": {"after_taxes_fees": "€359", "extracted_after_taxes_fees": 359},
+  "prices": [{"source": "Fixture travel agency", "rate_per_night": {"extracted_after_taxes_fees": 120}}]
+}

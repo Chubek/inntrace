@@ -7,6 +7,7 @@ require 'zlib'
 require 'stringio'
 
 class Provider
+  MAX_RESPONSE_BYTES = 16 * 1024 * 1024
   class HTTPError < StandardError
     attr_reader :code, :delay
 
@@ -50,10 +51,10 @@ class Provider
     @name, @market = name, market
     case name
     when 'booking', 'booking-sandbox'
-      @token = ENV.fetch('BOOKING_TOKEN')
-      @affiliate = ENV.fetch('BOOKING_AFFILIATE_ID')
+      @token = ENV['BOOKING_TOKEN']
+      @affiliate = ENV['BOOKING_AFFILIATE_ID']
     when 'google'
-      @key = ENV.fetch('SERPAPI_KEY')
+      @key = ENV['SERPAPI_KEY']
     end
   end
 
@@ -66,6 +67,7 @@ class Provider
     credential_keys.all? { |key| present?(key) }
   end
 
+  # Legacy v1 quote mapping. Live TRACE calls TraceProvider#observations instead.
   def fetch(batch)
     job = batch.fetch(0)
     listing_ids = batch.map { |r| r.fetch('listing') }
@@ -133,17 +135,18 @@ class Provider
   end
 
   def request(uri, req)
-    response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 8, read_timeout: 20,
-      write_timeout: 10, max_retries: 0) { |http| http.request(req) }
+    response, body = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 8, read_timeout: 20,
+      write_timeout: 10, max_retries: 0) { |http| request_with_body(http, req) }
     raise HTTPError.new(response) unless response.is_a?(Net::HTTPSuccess)
-    body = response.body.to_s
+    body = body.to_s
     if response['Content-Encoding'].to_s.downcase == 'gzip' || body.unpack1('H4') == '1f8b'
       begin
-        body = Zlib::GzipReader.new(StringIO.new(body.b)).read
-      rescue Zlib::Error => e
-        raise "Provider returned a corrupt gzip response: #{e.message}"
+        body = Zlib::GzipReader.wrap(StringIO.new(body.b)) { |reader| reader.read(MAX_RESPONSE_BYTES + 1) }
+      rescue Zlib::Error
+        raise 'Provider returned a corrupt gzip response'
       end
     end
+    raise 'Oversized provider response' if body.to_s.bytesize > MAX_RESPONSE_BYTES
     raise 'Provider returned a non-JSON response' if body.empty?
     begin
       data = JSON.parse(body, decimal_class: BigDecimal)
@@ -156,6 +159,11 @@ class Provider
   end
 
   private
+
+  def request_with_body(http, request)
+    response = http.request(request)
+    [response, response.body]
+  end
 
   def credential_keys
     case name

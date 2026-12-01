@@ -1,6 +1,8 @@
 #!/usr/bin/env ruby
 require_relative 'lib/store'
 require_relative 'lib/provider'
+require_relative 'lib/trace_engine'
+require_relative 'lib/trace_reports'
 
 ROOT = __dir__
 def bounded(value, range)
@@ -9,6 +11,7 @@ def bounded(value, range)
   number
 end
 
+# Legacy library entry point for v1 databases. The CLI writes through TraceEngine.
 def ingest(db, provider, limit, spacing, budget, planned_day: nil)
   limit.times do |index|
     time = Time.now.utc
@@ -61,10 +64,23 @@ def ingest(db, provider, limit, spacing, budget, planned_day: nil)
   true
 end
 
+def warn_capacity(db)
+  reports = TraceReports.new(db)
+  estimates = reports.capacity
+  estimates.each do |estimate|
+    next unless estimate['coverage_exceeds_capacity']
+    warn "#{estimate['provider']}: target #{estimate['target_requests_per_day']} requests/day exceeds " \
+         "estimated capacity #{estimate['sustainable_requests_per_day_upper_bound']}; see `capacity`"
+  end
+  if reports.worker_capacity(estimates)['coverage_exceeds_capacity']
+    warn 'Target coverage exceeds the eight-worker budget across providers; see `capacity`'
+  end
+end
+
 def run(args)
   command = args.shift
-  unless %w[plan ingest work status history query nightly changes presets audit providers tripadvisor].include?(command)
-    abort 'Usage: ruby inntrace.rb plan | ingest [requests] | work | status | history PROPERTY ARRIVAL GUESTS NIGHTS | query FROM THROUGH GUESTS NIGHTS PROPERTY... | nightly FROM THROUGH GUESTS PROPERTY... | changes PROPERTY ARRIVAL GUESTS NIGHTS | presets | audit | providers | tripadvisor LOCATION_ID'
+  unless %w[plan ingest work migrate status capacity attempts history observations query nightly changes presets audit providers tripadvisor].include?(command)
+    abort 'Usage: ruby inntrace.rb plan | ingest [requests] | work | migrate | status | capacity | attempts [limit] | history/changes/observations PROPERTY ARRIVAL GUESTS NIGHTS | query FROM THROUGH GUESTS NIGHTS PROPERTY... | nightly FROM THROUGH GUESTS PROPERTY... | presets | audit | providers | tripadvisor LOCATION_ID'
   end
   if command == 'providers'
     puts JSON.pretty_generate(Provider.supported)
@@ -79,103 +95,102 @@ def run(args)
     puts JSON.pretty_generate(data.slice('location_id','name','web_url','address_obj'))
     return
   end
-  name = ENV.fetch('INNTRACE_PROVIDER','demo')
+  name = ENV['INNTRACE_CONFIG'] ? 'trace' : ENV.fetch('INNTRACE_PROVIDER','demo')
   path = File.expand_path(ENV.fetch('INNTRACE_DB', File.join(ROOT,"#{name}.sqlite3")))
-  if %w[query status history nightly changes presets audit].include?(command)
+  if %w[query status capacity attempts history observations nightly changes presets audit].include?(command)
     raise 'Database does not exist' unless File.file?(path)
-    db = Store.new(path, readonly: true)
+    db = TraceStore.new(path, readonly: true)
+    reports = TraceReports.new(db) if db.schema_version == TraceStore::VERSION
   end
   if command == 'status'
     time = Time.now.utc
-    puts JSON.pretty_generate(db.coverage(time.to_date, time.to_i))
+    puts JSON.pretty_generate(reports ? reports.status : db.coverage(time.to_date, time.to_i))
+    return
+  end
+  if %w[capacity attempts].include?(command)
+    raise "Run migrate and plan before using #{command}" unless reports
+    rows = if command == 'capacity'
+             estimates = reports.capacity
+             {'providers' => estimates, 'worker_pool' => reports.worker_capacity(estimates)}
+           else
+             reports.attempts(bounded(args.fetch(0, '50'), 1..10_000))
+           end
+    puts JSON.pretty_generate(rows)
     return
   end
   if command == 'audit'
     time = Time.now.utc
-    puts JSON.pretty_generate(db.audit(time.to_date, time.to_i))
+    puts JSON.pretty_generate(reports ? reports.audit : db.audit(time.to_date, time.to_i))
     return
   end
-  if command == 'history'
-    raise 'Usage: history PROPERTY ARRIVAL GUESTS NIGHTS' unless args.size == 4
+  if %w[history changes observations].include?(command)
+    raise "Usage: #{command} PROPERTY ARRIVAL GUESTS NIGHTS" unless args.size == 4
     property, arrival, guests, nights = args
-    sql = File.read(File.join(ROOT,'sql/history.sql')) % {
-      property: db.literal(property), arrival: db.literal(Date.iso8601(arrival)),
-      guests: bounded(guests,1..8), nights: bounded(nights,1..7)
-    }
-    puts JSON.pretty_generate(db.sql(sql))
+    arrival = Date.iso8601(arrival)
+    guests = bounded(guests, 1..50)
+    nights = bounded(nights, 1..90)
+    rows = if reports
+             reports.history(property, arrival, guests, nights, command)
+           else
+             raise 'Run migrate to use observations' if command == 'observations'
+             db.sql(File.read(File.join(ROOT,"sql/#{command}.sql")) % {
+               property: db.literal(property), arrival: db.literal(arrival), guests: guests, nights: nights
+             })
+           end
+    puts JSON.pretty_generate(rows)
     return
   end
   if command == 'query'
     start, finish = args.shift(2).map { |s| Date.iso8601(s) }
     raise 'Supply an inclusive date range' unless start && finish && start <= finish
-    guests = bounded(args.shift, 1..8)
-    nights = bounded(args.shift, 1..7)
+    guests = bounded(args.shift, 1..50)
+    nights = bounded(args.shift, 1..90)
     raise 'Supply at least one property key' if args.empty?
     sql = File.read(File.join(ROOT,'sql/query.sql')) % {start: db.literal(start), finish: db.literal(finish),
       guests: guests, nights: nights, properties: args.map { |id| db.literal(id) }.join(',')}
-    puts JSON.pretty_generate(db.sql(sql))
+    puts JSON.pretty_generate(reports ? reports.eur_report(sql) : db.sql(sql))
     return
   end
   if command == 'nightly'
     start, finish = args.shift(2).map { |s| Date.iso8601(s) }
     raise 'Supply an inclusive date range' unless start && finish && start <= finish
-    guests = bounded(args.shift, 1..8)
+    guests = bounded(args.shift, 1..50)
     raise 'Supply at least one property key' if args.empty?
-    puts JSON.pretty_generate(db.nightly(args, start, finish, guests))
-    return
-  end
-  if command == 'changes'
-    raise 'Usage: changes PROPERTY ARRIVAL GUESTS NIGHTS' unless args.size == 4
-    property, arrival, guests, nights = args
-    puts JSON.pretty_generate(db.changes(property, Date.iso8601(arrival),
-      bounded(guests, 1..8), bounded(nights, 1..7)))
+    sql = File.read(File.join(ROOT,'sql/nightly.sql')) % {start: db.literal(start), finish: db.literal(finish),
+      guests: guests, properties: args.map { |id| db.literal(id) }.join(',')}
+    puts JSON.pretty_generate(reports ? reports.eur_report(sql) : db.sql(sql))
     return
   end
   if command == 'presets'
-    puts JSON.pretty_generate(db.presets(Time.now.utc.to_date))
+    puts JSON.pretty_generate(reports ? reports.presets : db.presets(Time.now.utc.to_date))
     return
   end
-  limit = bounded(args.fetch(0,'1'),1..1_000_000)
-  spacing = bounded(ENV.fetch('INNTRACE_SPACING',name == 'demo' ? '0' : '5'),0..86400)
-  budget = bounded(ENV.fetch('INNTRACE_DAILY_REQUESTS','1000'),1..10_000_000)
-  market = ENV.fetch('INNTRACE_MARKET','nl')
-  provider = Provider.new(name, market) unless command == 'plan'
-  file = ENV.fetch('INNTRACE_PROPERTIES',File.join(ROOT,name == 'demo' ? 'properties.example.json' : 'properties.json'))
-  File.open(path+'.lock',File::RDWR|File::CREAT,0600) do |lock|
-    abort 'Another Ingester owns this database' unless lock.flock(File::LOCK_EX|File::LOCK_NB)
-    db = Store.new(path)
-    planned = nil
-    loop do
+  limit = bounded(args.fetch(0, '1'), 1..1_000_000) if command == 'ingest'
+  config = TraceConfig.load(ROOT) unless command == 'migrate'
+  config.validate_live! if %w[work ingest].include?(command)
+  TraceStore.with_coordinator_lock(path) do |db|
+    case command
+    when 'migrate'
+      puts "Schema version #{db.schema_version}"
+    when 'plan'
       time = Time.now.utc
-      if planned != time.to_date
-        properties = JSON.parse(File.read(file))
-        if name.start_with?('booking') && !properties.values.all? { |s| s.is_a?(String) && s.match?(/\A[1-9]\d*\z/) }
-          raise 'Booking.com listing IDs must be positive decimal strings'
-        end
-        added = db.plan(properties, "#{name}/#{market}/desktop/EUR/one-room", time.to_date, time.to_i)
-        planned = time.to_date
-        puts "Added #{added} stays. Survey covers #{properties.size * 365 * 8 * 7} stays through #{planned+364}."
-      end
-      break if command == 'plan'
-      if command == 'work'
-        # Return to the planner between requests, including when a request spans midnight.
-        ingest(db, provider, 1, spacing, budget, planned_day: planned) do |wake_at, reason|
-          next if Time.now.utc.to_date != planned
-          delay = Time.at(wake_at) - Time.now
-          if delay.positive?
-            puts "Waiting until #{Time.at(wake_at).utc.iso8601} (#{reason})." if delay >= 60
-            sleep delay
-          end
-        end
-      else
-        exit 1 unless ingest(db, provider, limit, spacing, budget, planned_day: planned)
-        break
+      db.plan_survey(config, time.to_date, time.to_i)
+      puts "Planned through #{time.to_date + TraceStore::DAYS - 1} UTC"
+      warn_capacity(db)
+    else
+      engine = TraceEngine.new(db, config)
+      engine.run(limit: limit) { warn_capacity(db) }
+      if command == 'ingest'
+        totals = engine.request_totals
+        puts JSON.generate(totals)
+        exit 1 if totals.any? { |row| row['outcome'] != 'success' }
       end
     end
   end
 end
 
 if $PROGRAM_NAME == __FILE__
+  File.umask(0077)
   begin
     run(ARGV)
   rescue Interrupt
