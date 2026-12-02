@@ -1,0 +1,62 @@
+{
+  "search_metadata": {
+    "id": "fixture-booking-search",
+    "status": "Success",
+    "created_at": "2026-03-01 10:00:00 UTC"
+  },
+  "search_parameters": {
+    "engine": "booking",
+    "q": "Amsterdam",
+    "hl": "en-us",
+    "currency": "EUR",
+    "check_in_date": "2026-03-07",
+    "check_out_date": "2026-03-10",
+    "adults": 2,
+    "rooms": 1,
+    "limit": 25,
+    "device": "desktop"
+  },
+  "search_information": {
+    "destination": "Amsterdam",
+    "total_results": 534
+  },
+  "properties": [
+    {
+      "position": 1,
+      "property_id": 181844,
+      "name": "Fixture Canal Hotel",
+      "type": "Hotel",
+      "hotel_class": 4,
+      "link": "https://www.booking.com/hotel/nl/fixture-canal.html",
+      "rating": 8.4,
+      "price": "€1,076.30",
+      "extracted_price": 1076.3,
+      "currency": "EUR",
+      "old_price": "€1,499",
+      "extracted_old_price": 1499,
+      "price_per_night": "€358.77",
+      "extracted_price_per_night": 358.77,
+      "taxes_and_fees": "€170.80",
+      "extracted_taxes_and_fees": 170.8,
+      "free_cancellation": true,
+      "availability": "We have 6 left at this price"
+    },
+    {
+      "position": 2,
+      "property_id": 99001,
+      "name": "Unrequested Neighbour Hotel",
+      "type": "Hotel",
+      "extracted_price": 900,
+      "currency": "EUR"
+    },
+    {
+      "position": 3,
+      "property_id": 181845,
+      "name": "Fixture Unpriced Hotel",
+      "type": "Hotel",
+      "currency": "EUR",
+      "price_per_night": "€120.00",
+      "extracted_price_per_night": 120
+    }
+  ]
+}

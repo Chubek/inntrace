@@ -9,6 +9,9 @@ class TraceConfig
     .merge(%w[JPY KRW VND CLP ISK].to_h { |code| [code, 0] })
     .merge(%w[BHD JOD KWD OMR TND].to_h { |code| [code, 3] }).freeze
 
+  # Providers that accept an explicit shopper language alongside the country.
+  LOCALIZED = %w[google booking-search].freeze
+
   attr_reader :profiles, :providers, :properties
 
   def self.load(root)
@@ -55,8 +58,8 @@ class TraceConfig
       sources = options.fetch('providers', providers.keys)
       raise 'Profile providers must be a nonempty list of configured providers' unless
         sources.is_a?(Array) && !sources.empty? && (sources - providers.keys).empty?
-      if language && sources.any? { |name| name != 'google' }
-        raise 'Market language requires a Google-only profile; use a separate profile for other providers'
+      if language && sources.any? { |name| !LOCALIZED.include?(name) }
+        raise 'Market language requires a profile without other providers; use a separate profile for them'
       end
       near = number(options, 'near_refresh_hours', 24, 1..8760)
       far = number(options, 'refresh_hours', 168, near..8760)

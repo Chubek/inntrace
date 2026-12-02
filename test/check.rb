@@ -421,10 +421,11 @@ Dir.mktmpdir do |dir|
     'presets active flags did not follow replanning')
 end
 Dir.mktmpdir do |dir|
-  check(Provider.supported.frozen? && Provider.supported == %w[demo booking booking-sandbox google],
+  check(Provider.supported.frozen? && Provider.supported == %w[demo booking booking-sandbox google booking-search],
     'Provider.supported is not the frozen provider list')
   check(Provider.new('demo','nl').credentials?,'demo provider should always report credentials')
-  saved = {'BOOKING_TOKEN'=>ENV['BOOKING_TOKEN'],'BOOKING_AFFILIATE_ID'=>ENV['BOOKING_AFFILIATE_ID']}
+  saved = {'BOOKING_TOKEN'=>ENV['BOOKING_TOKEN'],'BOOKING_AFFILIATE_ID'=>ENV['BOOKING_AFFILIATE_ID'],
+           'SERPAPI_KEY'=>ENV['SERPAPI_KEY']}
   begin
     ENV['BOOKING_TOKEN'] = 'secret-token-value'
     ENV['BOOKING_AFFILIATE_ID'] = ''
@@ -438,6 +439,12 @@ Dir.mktmpdir do |dir|
     check(!Provider.new('booking','nl').credentials?,'booking without an affiliate id reported ready')
     ENV['BOOKING_AFFILIATE_ID'] = 'aff-id'
     check(Provider.new('booking','nl').credentials?,'booking with both credentials reported unready')
+    ENV['SERPAPI_KEY'] = 'serp-key'
+    check(Provider.new('booking-search','nl').credentials?,
+      'booking-search did not report ready with SERPAPI_KEY')
+    ENV.delete('SERPAPI_KEY')
+    check(!Provider.new('booking-search','nl').credentials?,
+      'booking-search reported ready without SERPAPI_KEY')
   ensure
     saved.each { |k,v| v.nil? ? ENV.delete(k) : ENV[k] = v }
   end
@@ -522,7 +529,7 @@ Dir.mktmpdir do |dir|
   env = {'INNTRACE_DB'=>path}
   cli = [RbConfig.ruby, File.join(ROOT,'inntrace.rb')]
   out, err, status = Open3.capture3(env, *cli, 'providers')
-  check(status.success? && JSON.parse(out) == %w[demo booking booking-sandbox google], "providers command: #{err}")
+  check(status.success? && JSON.parse(out) == %w[demo booking booking-sandbox google booking-search], "providers command: #{err}")
   out, err, status = Open3.capture3(env, *cli, 'presets')
   check(status.success?, "presets command: #{err}")
   check(JSON.parse(out).map { |r| r.values_at('id','active') } == [['demo-alder',1],['demo-birch',1]], 'presets ids')

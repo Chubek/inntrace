@@ -37,7 +37,7 @@ class Provider
     end
   end
 
-  SUPPORTED = %w[demo booking booking-sandbox google].freeze
+  SUPPORTED = %w[demo booking booking-sandbox google booking-search].freeze
 
   def self.supported
     SUPPORTED
@@ -53,7 +53,7 @@ class Provider
     when 'booking', 'booking-sandbox'
       @token = ENV['BOOKING_TOKEN']
       @affiliate = ENV['BOOKING_AFFILIATE_ID']
-    when 'google'
+    when 'google', 'booking-search'
       @key = ENV['SERPAPI_KEY']
     end
   end
@@ -95,6 +95,9 @@ class Provider
         currency: 'EUR', booker: {country: market, platform: 'desktop'},
         guests: {number_of_adults: adults, number_of_rooms: 1}, rows: 10)
       booking_prices(request(uri, req), listing_ids)
+    when 'booking-search'
+      # Destination search cannot be replayed one listing at a time from a v1 batch.
+      raise ArgumentError, 'booking-search quotes are collected only through TRACE ingestion'
     when 'google'
       raise 'Google Hotels supports exactly one listing per request' if listing_ids.size != 1
       id = listing_ids.fetch(0)
@@ -168,7 +171,7 @@ class Provider
   def credential_keys
     case name
     when 'booking', 'booking-sandbox' then %w[BOOKING_TOKEN BOOKING_AFFILIATE_ID]
-    when 'google' then %w[SERPAPI_KEY]
+    when 'google', 'booking-search' then %w[SERPAPI_KEY]
     else []
     end
   end

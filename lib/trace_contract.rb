@@ -35,11 +35,16 @@ class TraceContract
 
   def self.normalize(name, options, workers:)
     demo = name == 'demo'
+    # booking-search is a destination search: one `q` per provider policy, and
+    # SerpApi accepts at most 30 adults and a search window of 100 results.
+    search = name == 'booking-search'
     maximum = name == 'google' ? 1 : 50
+    adults = search ? 30 : 50
     integers = {
       'batch_size' => [maximum, 1..maximum],
       'calendar_days' => [0, name == 'google' ? 0..365 : 0..0],
-      'max_adults' => [50, 1..50],
+      'search_limit' => [search ? 25 : 0, search ? 1..100 : 0..0],
+      'max_adults' => [adults, 1..adults],
       'max_nights' => [90, 1..90],
       'concurrency' => [demo ? workers : 1, 1..workers],
       'spacing_seconds' => [demo ? 0 : 5, 0..86_400],
@@ -49,8 +54,16 @@ class TraceContract
       'request_cost_micros' => [nil, 0..1_000_000_000]
     }
     booleans = %w[allow_cache retention_authorized]
-    unless (options.keys - integers.keys - booleans).empty?
+    strings = search ? %w[destination] : []
+    unless (options.keys - integers.keys - booleans - strings).empty?
       raise "Unknown provider policy field for #{name}"
+    end
+    if search
+      destination = options['destination']
+      unless destination.is_a?(String) && destination.bytesize.between?(1, 512) &&
+             !destination.match?(/[[:cntrl:]]/)
+        raise 'booking-search requires a destination: a city, region, district, landmark or airport'
+      end
     end
     numbers = integers.to_h do |key, (default, range)|
       value = options.fetch(key, default)
@@ -63,6 +76,6 @@ class TraceContract
       value = options.fetch(key, false)
       raise "#{key} must be a boolean" unless value == true || value == false
       [key, value]
-    end)
+    end).merge(strings.to_h { |key| [key, options.fetch(key)] })
   end
 end

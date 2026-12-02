@@ -104,6 +104,12 @@ ENV['SERPAPI_KEY'] = 'secret-fixture'
 expect_error(RuntimeError) { config(providers: {'google' => {}}).validate_live! }
 expect_error(RuntimeError) { config(providers: {'google' => {'retention_authorized' => true}}).validate_live! }
 config(providers: {'google' => {'retention_authorized' => true, 'daily_requests' => 1, 'monthly_requests' => 1}}).validate_live!
+expect_error(RuntimeError) { config(providers: {'booking-search' => {'destination' => 'Amsterdam'}}).validate_live! }
+expect_error(RuntimeError) do
+  config(providers: {'booking-search' => {'destination' => 'Amsterdam', 'retention_authorized' => true}}).validate_live!
+end
+config(providers: {'booking-search' => {'destination' => 'Amsterdam', 'retention_authorized' => true,
+  'daily_requests' => 1, 'monthly_requests' => 1}}).validate_live!
 assert(config.profiles.first.values_at('id', 'market', 'market_language') == ['nl/EUR', 'nl', nil],
   'Omitted market changed the existing profile identity')
 assert(config(profiles: [{'market' => 'gb'}, {'market' => {'country' => 'fr'}}]).profiles.map { |p| p['id'] } ==
@@ -180,6 +186,69 @@ expect_error(TraceProvider::InvalidResponse) { localized.observations('stay', [j
 localized_data = fixture('google_calendar')
 localized_data['search_parameters']['hl'] = 'en'
 assert(localized.observations('calendar', calendar_jobs, requested_at).one?, 'Explicit language was lost in the calendar request')
+
+expect_error(RuntimeError) { config(providers: {'booking-search' => {}}) }
+assert(config(providers: {'booking-search' => {'destination' => 'Amsterdam'}}).providers['booking-search']
+  .values_at('batch_size', 'search_limit', 'max_adults', 'calendar_days') == [50, 25, 30, 0],
+  'booking-search adapter defaults')
+bar = {'destination' => 'Amsterdam'}
+[{'search_limit' => 0}, {'search_limit' => 101}, {'max_adults' => 31}, {'destination' => "Amsterdam\n"}].each do |bad|
+  expect_error(RuntimeError) { config(providers: {'booking-search' => bar.merge(bad)}) }
+end
+expect_error(RuntimeError) { config(providers: {'booking-search' => bar, 'demo' => {'destination' => 'Amsterdam'}}) }
+localized_search = config(providers: {'booking-search' => bar},
+  profiles: [{'market' => {'country' => 'nl', 'language' => 'en-gb'}}])
+assert(localized_search.profiles.first.values_at('id', 'market_language') == ['nl/EUR/en-gb', 'en-gb'],
+  'booking-search profile lost its market language')
+expect_error(RuntimeError) { config(providers: {'booking-search' => bar, 'demo' => {}},
+  profiles: [{'market' => {'language' => 'en'}}]) }
+
+search = TraceProvider.new('booking-search', 'nl', 'EUR',
+  {'destination' => 'Amsterdam', 'search_limit' => 25, 'allow_cache' => false})
+search_data = fixture('serpapi_booking')
+search.define_singleton_method(:request) do |uri, _|
+  params = URI.decode_www_form(uri.query).to_h
+  assert(params.values_at('engine', 'q', 'check_in_date', 'check_out_date', 'adults', 'rooms', 'currency', 'limit') ==
+    %w[booking Amsterdam 2026-03-07 2026-03-10 2 1 EUR 25], 'SerpApi Booking.com scope or occupancy')
+  assert(params['no_cache'] == 'true' && params['api_key'] == 'secret-fixture', 'SerpApi Booking.com cache or auth')
+  search_data
+end
+search_jobs = [stay(1, '181844', day, 2, 3), stay(2, '181845', day, 2, 3), stay(3, '181846', day, 2, 3)]
+quotes = search.observations('stay', search_jobs, requested_at)
+assert(quotes.map { |q| q.values_at('job_id', 'amount_minor', 'tax', 'provenance', 'cache_state') } ==
+  [[1, 107630, 'excluded', 'serpapi_booking_search', 'fresh']],
+  'SerpApi Booking.com whole-stay pre-tax total, unpriced or absent property proved availability')
+assert(search.observations('stay', search_jobs, requested_at + 600).first['cache_state'] == 'cached',
+  'Booking.com search cache hit was reported as fresh')
+expect_error(ArgumentError) { search.observations('stay', [stay(1, '181844', day, 2, 3), stay(2, '181845', day, 4, 3)], requested_at) }
+search_data['search_metadata']['status'] = 'Error'
+expect_error(TraceProvider::InvalidResponse) { search.observations('stay', search_jobs, requested_at) }
+search_data['search_metadata']['status'] = 'Success'
+search_data['search_parameters']['adults'] = 3
+expect_error(TraceProvider::InvalidResponse) { search.observations('stay', search_jobs, requested_at) }
+search_data['search_parameters']['adults'] = 2
+search_data['search_parameters'].delete('q')
+expect_error(TraceProvider::InvalidResponse) { search.observations('stay', search_jobs, requested_at) }
+search_data['search_parameters']['q'] = 'Amsterdam'
+search_data['properties'][0]['currency'] = 'USD'
+expect_error(TraceProvider::InvalidResponse) { search.observations('stay', search_jobs, requested_at) }
+search_data['properties'][0]['currency'] = 'EUR'
+search_data['properties'] << search_data['properties'][0].merge('position' => 9)
+expect_error(TraceProvider::InvalidResponse) { search.observations('stay', search_jobs, requested_at) }
+search_data['properties'].pop
+localized_search_adapter = TraceProvider.new('booking-search', 'nl', 'EUR',
+  {'destination' => 'Amsterdam', 'search_limit' => 25, 'market_language' => 'en-gb', 'allow_cache' => false})
+localized_search_data = fixture('serpapi_booking')
+localized_search_data['search_parameters']['hl'] = 'en-gb'
+localized_search_adapter.define_singleton_method(:request) do |uri, _|
+  params = URI.decode_www_form(uri.query).to_h
+  assert(params['hl'] == 'en-gb', 'SerpApi Booking.com did not receive the profile language')
+  localized_search_data
+end
+assert(localized_search_adapter.observations('stay', search_jobs, requested_at).one?,
+  'Localized Booking.com search was rejected')
+localized_search_data['search_parameters']['hl'] = 'en-us'
+expect_error(TraceProvider::InvalidResponse) { localized_search_adapter.observations('stay', search_jobs, requested_at) }
 
 Dir.mktmpdir do |dir|
   path = File.join(dir, 'migration.sqlite3')

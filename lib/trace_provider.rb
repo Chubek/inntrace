@@ -6,6 +6,7 @@ class TraceProvider < Provider
     'demo' => ['demo_synthetic'],
     'booking' => ['booking_3_3_availability'],
     'booking-sandbox' => ['booking_3_3_availability'],
+    'booking-search' => %w[serpapi_booking_search serpapi_booking_search],
     'google' => %w[serpapi_google_hotels_total serpapi_google_hotels_calendar]
   }.freeze
   CACHE_STATES = %w[fresh cached unknown synthetic].freeze
@@ -34,6 +35,8 @@ class TraceProvider < Provider
       end
     when 'booking', 'booking-sandbox'
       booking_availability(jobs)
+    when 'booking-search'
+      booking_search(jobs, reserved_at)
     when 'google'
       google_observations(kind, jobs, reserved_at)
     end
@@ -121,6 +124,55 @@ class TraceProvider < Provider
     end
   end
 
+  # SerpApi runs a Booking.com destination search, not a listing lookup. One
+  # request prices the destination's ranked window, so a requested property that
+  # falls outside it is incomplete, never a no-offer, and a property returned
+  # without a price proves nothing about availability.
+  def booking_search(jobs, reserved_at)
+    first = jobs.fetch(0)
+    scope = {'engine' => 'booking', 'q' => @options.fetch('destination'),
+      'check_in_date' => first['arrival'], 'check_out_date' => first['departure'],
+      'adults' => first['guests'], 'rooms' => 1, 'currency' => @currency}
+    params = scope.merge('limit' => @options.fetch('search_limit'))
+    params['hl'] = @options['market_language'] if @options['market_language']
+    uri = URI('https://serpapi.com/search.json')
+    uri.query = URI.encode_www_form(params.merge('api_key' => @key, 'no_cache' => !@options['allow_cache']))
+    data = request(uri, Net::HTTP::Get.new(uri))
+    metadata = data['search_metadata']
+    echoed = data['search_parameters']
+    raise InvalidResponse unless metadata.is_a?(Hash) && metadata['status'] == 'Success' && echoed.is_a?(Hash)
+    scope.each do |key, value|
+      raise InvalidResponse unless echoed[key].to_s == value.to_s
+    end
+    %w[hl limit].each do |key|
+      raise InvalidResponse if params.key?(key) && echoed.key?(key) && echoed[key].to_s != params[key].to_s
+    end
+    if echoed.key?('no_cache') && echoed['no_cache'].to_s != (!@options['allow_cache']).to_s
+      raise InvalidResponse
+    end
+    upstream, cache = freshness(metadata, reserved_at)
+    rows = data['properties']
+    raise InvalidResponse unless rows.is_a?(Array)
+    requested = jobs.to_h { |job| [job['listing'], job] }
+    found = {}
+    rows.each do |row|
+      raise InvalidResponse unless row.is_a?(Hash) && row['property_id'].is_a?(Integer)
+      key = row['property_id'].to_s
+      # Unrequested properties are expected; a repeated requested one is not.
+      next unless requested.key?(key)
+      raise InvalidResponse if found.key?(key)
+      found[key] = row
+    end
+    jobs.filter_map do |job|
+      row = found[job['listing']]
+      next unless row
+      raise InvalidResponse unless row['currency'] == @currency
+      next if row['extracted_price'].nil?
+      quote(job, amount: required_amount(row['extracted_price']), tax: 'excluded',
+        source: PROVENANCE.fetch(name).first, cache: cache, upstream: upstream)
+    end
+  end
+
   def google_observations(kind, jobs, reserved_at)
     first = jobs.fetch(0)
     calendar = kind == 'calendar'
@@ -146,20 +198,7 @@ class TraceProvider < Provider
       raise InvalidResponse unless echoed[key].to_s == value.to_s
     end
     validate_echo(data, params.reject { |key, _| key == 'engine' })
-    if metadata.key?('created_at')
-      created = metadata['created_at']
-      raise InvalidResponse unless created.is_a?(String) &&
-        created.match?(/\A\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?(?: UTC|Z|[+-]\d\d:\d\d)\z/)
-      upstream = Time.parse(created).to_i
-      raise InvalidResponse unless upstream.between?(0, Time.now.to_i + 60)
-    end
-    cache = if upstream && upstream < reserved_at
-              'cached'
-            elsif !@options['allow_cache']
-              'fresh'
-            else
-              'unknown'
-            end
+    upstream, cache = freshness(metadata, reserved_at)
     if calendar
       raise InvalidResponse unless data['prices'].is_a?(Array)
       seen = {}
@@ -201,6 +240,26 @@ class TraceProvider < Provider
     expected.each do |key, value|
       raise InvalidResponse if data.key?(key) && data[key].to_s != value.to_s
     end
+  end
+
+  # An upstream creation time before the reservation began means a cache hit.
+  def freshness(metadata, reserved_at)
+    upstream = nil
+    if metadata.key?('created_at')
+      created = metadata['created_at']
+      raise InvalidResponse unless created.is_a?(String) &&
+        created.match?(/\A\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?(?: UTC|Z|[+-]\d\d:\d\d)\z/)
+      upstream = Time.parse(created).to_i
+      raise InvalidResponse unless upstream.between?(0, Time.now.to_i + 60)
+    end
+    cache = if upstream && upstream < reserved_at
+              'cached'
+            elsif !@options['allow_cache']
+              'fresh'
+            else
+              'unknown'
+            end
+    [upstream, cache]
   end
 
   def index_rows(rows, requested)

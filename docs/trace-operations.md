@@ -44,12 +44,13 @@ In the JSON configuration:
 | Refresh | Per profile: `near_days` (14), `near_refresh_hours` (24), `refresh_hours` (168), `refresh_percent` (25). Times are UTC. |
 | Provider limits | `concurrency` (1 live; 8 demo), `spacing_seconds` (5 live; 0 demo), `daily_requests` (1,000 offline/sandbox default), `monthly_requests` (31,000 offline/sandbox default), `batch_size` (50 Booking and demo; 1 Google), `max_adults` (50), `max_nights` (90). Set any stricter provider/account limits explicitly; these occupancy/duration defaults are local ceilings, not a promise of API support. |
 | Google policy | `calendar_days` defaults to 0 (disabled); use a validated contiguous batch length up to 365. `allow_cache` is false by default. |
+| Booking.com search policy | `booking-search` requires `destination`, a plain-text `q` such as `"Amsterdam"`; `search_limit` sets how many ranked destination results to request (1–100, default 25). `max_adults` is capped at 30 by that engine, and `calendar_days` stays 0. |
 | Estimates | `request_seconds` (assumed worker time; 5 live, 1 demo), optional `request_cost_micros` (millionths of the account billing currency per request, not the quote currency). |
 | Authorization | `retention_authorized` is mandatory for paid production sources. Set it only after confirming the permitted purpose and retention with each provider and any upstream licensors. |
 
 ### Market profiles and provider contracts
 
-Omit `market` to use `nl`, or specify a lowercase two-letter country such as `"gb"`. The object form lets you set `country` (also defaults to `nl`) and, for Google-only profiles, `language` (`en` or `zh-cn`, for example). Omit `language` to leave it to the provider. These are shopper settings, not property locations. The default ID is `<country>/<currency>` or `<country>/<currency>/<language>` with an explicit language. Country, language, and currency are immutable for an existing profile ID. Use a new ID to change any of them so old and new observations are not mixed.
+Omit `market` to use `nl`, or specify a lowercase two-letter country such as `"gb"`. The object form lets you set `country` (also defaults to `nl`) and, for `google` and `booking-search` profiles, `language` (`en` or `zh-cn`, for example; `booking-search` expects a Booking.com language code such as `en-gb`). Omit `language` to leave it to the provider. These are shopper settings, not property locations. The default ID is `<country>/<currency>` or `<country>/<currency>/<language>` with an explicit language. Country, language, and currency are immutable for an existing profile ID. Use a new ID to change any of them so old and new observations are not mixed.
 
 This fragment defines an English-language Google profile for the Netherlands and attaches the account's quota and request spacing. Add your own `properties` mappings. Supply the retention attestation only after confirming your agreement permits this use.
 
