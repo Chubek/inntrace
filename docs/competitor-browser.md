@@ -40,6 +40,49 @@ ruby inntrace.rb competitors-work
 
 `competitors-status` shows persisted due times, cached-page freshness, cooldowns and recent attempts. After resolving an access pause with the provider, stop the worker pool and run `competitors-resume` before starting it again.
 
+## Debug pages with the agent worker
+
+Lightpanda's agent mode drives the same browser with a model and returns a PandaScript you can replay without a model. InnTRACE exposes it as `competitors-agent`, a separate debugging worker that does not read or write the competitor database. It runs in the same Bubblewrap sandbox as the collector, still obeys `robots.txt`, and uses `browser.mode` for its private-network policy. Because the sandbox starts with an empty environment, only `OPENAI_API_KEY` and `OPENAI_BASE_URL` are passed through.
+
+The `[agent]` table in `InnTRACE.toml` supplies defaults; command-line options override them, and the corresponding `INNTRACE_AGENT_*` variables override the TOML. A typical OpenAI configuration is:
+
+```toml
+[agent]
+provider = "openai"
+auth = "api_key"
+model = "gpt-5"
+base_url = "https://api.openai.com/v1"
+home = "agent-state"
+```
+
+The environment names are `INNTRACE_AGENT_PROVIDER`, `INNTRACE_AGENT_AUTH`, `INNTRACE_AGENT_MODEL`, `INNTRACE_AGENT_BASE_URL`, `INNTRACE_AGENT_URL`, `INNTRACE_AGENT_TASK`, `INNTRACE_AGENT_TRACE`, `INNTRACE_AGENT_SAVE`, `INNTRACE_AGENT_HOME`, `INNTRACE_AGENT_API_KEY`, and `INNTRACE_AGENT_API_KEY_FILE`. `OPENAI_API_KEY` and `OPENAI_BASE_URL` are also read directly, as they are by Lightpanda itself.
+
+Set `OPENAI_API_KEY` in the environment, point `agent.api_key_file` at a file containing it, or pass `--api-key-file FILE`. `agent.base_url` also feeds `OPENAI_BASE_URL` when that variable is not already set, so any OpenAI-compatible gateway works. A literal `api_key` in the TOML is accepted for local use, but `bin/deploy.sh` copies the file and the service account can read it; prefer the environment or a separate key file.
+
+```sh
+export OPENAI_API_KEY=...
+ruby inntrace.rb competitors-agent --url "https://www.booking.com/hotel/nl/example.html"
+ruby inntrace.rb competitors-agent --task "Describe the room table and propose stable selectors." \
+  --trace agent-trace.json --save session.js
+```
+
+Without `--task`, the command opens an interactive agent REPL. `agent.home` persists between runs, so `/save`, traces and OAuth credentials survive; it defaults to `${XDG_STATE_HOME:-$HOME/.local/state}/inntrace/agent`. Keep it outside version control because it contains credentials. `--trace` and `--save` are relative to that directory. Use `--lightpanda PATH` or `INNTRACE_AGENT_BINARY` when the built binary is not at `third_party/browser/zig-out/bin/lightpanda`.
+
+For a ChatGPT subscription instead of an API key, select the Codex provider and complete the device login in the interactive REPL:
+
+```toml
+[agent]
+provider = "codex"
+auth = "subscription"
+```
+
+```sh
+ruby inntrace.rb competitors-agent --url "https://www.booking.com/hotel/nl/example.html"
+# At the agent prompt, run: /provider codex
+```
+
+The login is stored under `agent.home`. A one-shot `--task` run cannot complete the device flow, so perform the login interactively first. `--no-llm` opens the basic REPL when no provider or key is configured. The agent is a debugging aid, not a collector: inspect any PandaScript it proposes before adding selectors to `lib/lightpanda.rb`.
+
 ## How intervals adapt
 
 - Successful pages start at a 24-hour cadence. Changes to normalized facts shorten it; repeated identical facts lengthen it. Friday through Sunday get a shorter interval and scenarios for more than two adults get a longer one. An average of recent navigation latency can slow both refreshes and dispatch spacing. The live successful-refresh interval stays between 3 hours and 7 days.

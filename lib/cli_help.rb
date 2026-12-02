@@ -40,6 +40,11 @@ module CLIHelp
       'competitors-work' => ['', 'Run the four-worker competitor page collector continuously.',
                              'Requires a running Lightpanda daemon. Restart workers to apply edited targets.'],
       'competitors-tick' => ['', 'Process up to four currently eligible page attempts and exit.'],
+      'competitors-agent' => ['[OPTIONS]',
+                              'Start a Lightpanda agent worker to inspect a page and extend the extraction schema.',
+                              'Options: --url, --task, --provider, --model, --base-url, --auth, --api-key-file,',
+                              '--trace, --save. Defaults come from [agent] in InnTRACE.toml, then',
+                              'INNTRACE_AGENT_* and OPENAI_*.'],
       'competitors-status' => ['', 'Show browser collector targets, cache freshness, pause state and recent attempts.'],
       'competitors-resume' => ['', 'Clear the access pause after resolving its cause and stopping the collector.'],
       'competitors-validate' => ['', 'Check the competitor URL map and stay parameters without opening a database or browsing.']
@@ -78,6 +83,8 @@ module CLIHelp
       out.puts 'Use Python 3.11+ when loading TOML. With no TOML, the original environment-only setup works.'
       out.puts 'INNTRACE_CONFIG selects survey JSON, INNTRACE_CONTRACTS selects extra contract JSON,'
       out.puts 'INNTRACE_DB selects SQLite, and INNTRACE_COMPETITORS selects the browser URL map.'
+      out.puts 'The [agent] table configures the Lightpanda debugging worker: provider, auth, model,'
+      out.puts 'base_url and its persistent home. OPENAI_API_KEY and OPENAI_BASE_URL are also honored.'
       out.puts 'See `bin/deploy.sh --help` for daemon and MCP settings and `python3 bin/mcp.py --help` for local MCP.'
     elsif group && topics.size == 1
       out.puts "#{heading.call(topic)} — #{group.first}"

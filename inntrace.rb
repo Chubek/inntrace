@@ -104,6 +104,10 @@ def run(args)
       ENV.update(JSON.parse(json))
     end
   end
+  if command == 'competitors-agent'
+    require_relative 'lib/agent_worker'
+    return AgentWorker.run(args, ROOT)
+  end
   if CLIHelp::GROUPS['competitors'].last.key?(command)
     require_relative 'lib/competitor_survey'
     return CompetitorSurvey.run(command, args, ROOT)

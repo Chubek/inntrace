@@ -3,6 +3,7 @@ properties.json
 trace.json
 competitors.json
 InnTRACE.toml
+agent-state/
 __pycache__/
 .venv/
 bin/tex82

@@ -24,6 +24,24 @@ port = 18893
 # spacing_seconds = 60
 # fixture_port = 18894
 
+[agent]
+# Lightpanda's agent worker for debugging pages and extending the extraction schema.
+# Run it with `ruby inntrace.rb competitors-agent`; `browser.mode` also controls
+# whether the sandboxed agent may reach private addresses.
+# provider = "openai"            # openai, openai_compatible, codex, or another provider
+# auth = "api_key"               # api_key or subscription (Codex/ChatGPT OAuth)
+# model = "gpt-5"
+# base_url = "https://api.openai.com/v1"  # Also passed as OPENAI_BASE_URL
+# home = "agent-state"           # Persistent agent home for logins, traces and saved scripts
+# url = "https://www.booking.com/hotel/nl/example.html"
+# task = "Describe the room table and propose stable selectors."
+# trace = "agent-trace.json"     # Relative to agent.home
+# save = "session.js"            # Relative to agent.home
+# Prefer OPENAI_API_KEY in the environment or agent.api_key_file; a key in this
+# file is copied by `bin/deploy.sh` and is readable by the service account.
+# api_key_file = "/etc/inntrace/openai.key"
+# api_key = "sk-..."
+
 [mcp]
 port = 8765                      # Streamable HTTP endpoint: http://127.0.0.1:8765/mcp
 # token_file = "/etc/inntrace/mcp.token"  # Deployment's default; local HTTP can use INNTRACE_MCP_TOKEN

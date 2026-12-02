@@ -61,4 +61,4 @@ See the [user manual](docs/manual.md) for a worked survey, report interpretation
 
 ## Booking.com competitor pages
 
-The [Lightpanda collector](docs/competitor-browser.md) runs four workers against a sandboxed browser daemon. Copy [`competitors.example.json`](competitors.example.json) to `competitors.json` and use your existing InnTRACE property keys and public hotel URLs. The collector keeps its page cache and structured history in a dedicated SQLite database.
+The [Lightpanda collector](docs/competitor-browser.md) runs four workers against a sandboxed browser daemon. Copy [`competitors.example.json`](competitors.example.json) to `competitors.json` and use your existing InnTRACE property keys and public hotel URLs. The collector keeps its page cache and structured history in a dedicated SQLite database. `competitors-agent` starts a separate Lightpanda debugging worker; its OpenAI provider, authentication mode, model and backend URL come from `[agent]` in `InnTRACE.toml`, the command line, or `INNTRACE_AGENT_*` and `OPENAI_*` variables.

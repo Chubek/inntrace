@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$#" -lt 1 ]; then
+  echo "Usage: bash bin/inntrace-agent /path/to/lightpanda [agent options]" >&2
+  exit 2
+fi
+
+binary=$(realpath "$1")
+shift
+test -x "$binary" || { echo "Lightpanda is not executable: $binary" >&2; exit 2; }
+
+if [ -n "${INNTRACE_AGENT_HOME:-}" ]; then
+  home=$INNTRACE_AGENT_HOME
+else
+  state=${XDG_STATE_HOME:-${HOME:?HOME is not set}/.local/state}
+  home=$state/inntrace/agent
+fi
+install -d -m 0700 "$home"
+chmod 0700 "$home"
+home=$(realpath "$home")
+
+network=()
+case ${INNTRACE_BROWSER_MODE:-live} in
+  live) network+=(--block-private-networks) ;;
+  fixture) network+=(--block-cidrs 0.0.0.0/0 --block-cidrs ::/0 --block-cidrs -127.0.0.1/32) ;;
+  *) echo 'INNTRACE_BROWSER_MODE must be live or fixture' >&2; exit 2 ;;
+esac
+
+# The sandbox starts with an empty environment. Pass only the credentials the
+# agent needs; provider-specific keys stay outside unless configured here.
+environment=()
+for name in OPENAI_API_KEY OPENAI_BASE_URL; do
+  if [ -n "${!name:-}" ]; then
+    environment+=(--setenv "$name" "${!name}")
+  fi
+done
+
+exec bwrap --unshare-user --disable-userns --unshare-pid --unshare-ipc --unshare-uts \
+  --die-with-parent --cap-drop ALL \
+  --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
+  --ro-bind "$binary" /lightpanda \
+  --ro-bind "$(realpath /etc/resolv.conf)" /etc/resolv.conf \
+  --ro-bind "$(realpath /etc/ssl/certs/ca-certificates.crt)" /etc/ssl/certs/ca-certificates.crt \
+  --proc /proc --dev /dev --tmpfs /tmp \
+  --bind "$home" /agent --chdir /agent \
+  --clearenv --setenv HOME /agent --setenv PATH /usr/sbin:/usr/bin:/sbin:/bin \
+  --setenv XDG_DATA_HOME /agent/.local/share --setenv XDG_CACHE_HOME /agent/.cache \
+  --setenv XDG_CONFIG_HOME /agent/.config --setenv LIGHTPANDA_DISABLE_TELEMETRY 1 \
+  ${environment[@]+"${environment[@]}"} \
+  -- /lightpanda agent --obey-robots ${network[@]+"${network[@]}"} "$@"

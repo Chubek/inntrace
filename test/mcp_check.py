@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 import httpx
 from mcp import ClientSession, StdioServerParameters
@@ -17,6 +18,8 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "lib"))
+from inntrace_config import Config
 RUBY = ["ruby", str(ROOT / "inntrace.rb")]
 MCP = [sys.executable, str(ROOT / "bin/mcp.py")]
 
@@ -108,6 +111,24 @@ def main(work):
             text += f'tex_engine = {json.dumps(str(engine))}\ntex_fonts = {json.dumps(str(Path(font.stdout.strip()).parent))}\n'
     config.write_text(text)
     subprocess.run([*RUBY, "ingest", "1"], env=env, cwd=work, check=True)
+    agent = work / "agent.toml"
+    key = work / "openai.key"
+    key.write_text("file-key\n", encoding="utf-8")
+    agent.write_text(
+        '[agent]\nprovider = "openai"\nauth = "api_key"\nmodel = "gpt-5"\n'
+        'base_url = "https://gateway.example/v1"\nhome = "agent-state"\n'
+        f'api_key_file = {json.dumps(str(key))}\n',
+        encoding="utf-8",
+    )
+    with patch.dict(os.environ, {}, clear=True):
+        settings = Config(agent).environment()
+    assert settings["INNTRACE_AGENT_PROVIDER"] == "openai"
+    assert settings["INNTRACE_AGENT_AUTH"] == "api_key"
+    assert settings["INNTRACE_AGENT_MODEL"] == "gpt-5"
+    assert settings["INNTRACE_AGENT_BASE_URL"] == "https://gateway.example/v1"
+    assert settings["INNTRACE_AGENT_HOME"] == str(work / "agent-state")
+    assert settings["INNTRACE_AGENT_API_KEY_FILE"] == str(key)
+    assert settings["OPENAI_BASE_URL"] == "https://gateway.example/v1"
     asyncio.run(stdio_test(work, env, compile_dvi))
     asyncio.run(http_test(port, env))
     print(f"MCP checks passed (TeX82 DVI: {'tested' if compile_dvi else 'font/compiler unavailable'})")

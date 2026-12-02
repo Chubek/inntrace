@@ -38,6 +38,17 @@ SETTINGS = {
         "report_provider": ("INNTRACE_REPORT_PROVIDER", str),
         "report_profile": ("INNTRACE_REPORT_PROFILE", str),
     },
+    "agent": {
+        "provider": ("INNTRACE_AGENT_PROVIDER", str),
+        "auth": ("INNTRACE_AGENT_AUTH", str),
+        "model": ("INNTRACE_AGENT_MODEL", str),
+        "base_url": ("INNTRACE_AGENT_BASE_URL", str),
+        "url": ("INNTRACE_AGENT_URL", str),
+        "task": ("INNTRACE_AGENT_TASK", str),
+        "trace": ("INNTRACE_AGENT_TRACE", str),
+        "save": ("INNTRACE_AGENT_SAVE", str),
+        "api_key": ("INNTRACE_AGENT_API_KEY", str),
+    },
 }
 
 
@@ -79,6 +90,19 @@ class Config:
                 if type(value) is not kind or isinstance(value, str) and (not value or "\0" in value):
                     raise ValueError(f"{section}.{key} must be a {kind.__name__}")
                 env.setdefault(name, {True: "yes", False: "no"}[value] if kind is bool else str(value))
+        base_url = env.get("INNTRACE_AGENT_BASE_URL")
+        if base_url:
+            env.setdefault("OPENAI_BASE_URL", base_url)
+        home = self.path_value("agent", "home")
+        if home is not None:
+            env.setdefault("INNTRACE_AGENT_HOME", str(home))
+        key = self.table("agent").get("api_key")
+        key_file = self.table("agent").get("api_key_file")
+        if key is not None and key_file is not None:
+            raise ValueError("Set only one of agent.api_key and agent.api_key_file")
+        if key_file is not None:
+            path = self.path_value("agent", "api_key_file")
+            env.setdefault("INNTRACE_AGENT_API_KEY_FILE", str(path))
         return env
 
     def ruby_overrides(self):
