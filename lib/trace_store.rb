@@ -27,8 +27,8 @@ class TraceStore < Store
                File.read(File.join(__dir__, '../sql/schema.sql')).delete_prefix("PRAGMA journal_mode=WAL;\n")
              end
     migrations = []
-    migrations << File.read(File.join(__dir__, '../sql/002_trace.sql')) if version < 2
-    migrations << File.read(File.join(__dir__, '../sql/003_market_language.sql')) if version < 3
+    migrations << File.read(File.join(__dir__, '../sql/trace.sql')) if version < 2
+    migrations << File.read(File.join(__dir__, '../sql/market_language.sql')) if version < 3
     sql("PRAGMA journal_mode=WAL;\nBEGIN IMMEDIATE;\n#{legacy}\n#{migrations.join("\n")}\nCOMMIT;")
   end
 

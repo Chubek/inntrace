@@ -291,7 +291,7 @@ end
 Dir.mktmpdir do |dir|
   path = File.join(dir, 'v2.sqlite3')
   legacy = Store.new(path)
-  migration = File.read(File.join(__dir__, '../sql/002_trace.sql'))
+  migration = File.read(File.join(__dir__, '../sql/trace.sql'))
   legacy.sql("BEGIN IMMEDIATE;\n#{migration}\nCOMMIT;")
   legacy.sql("INSERT INTO survey_profile VALUES('custom','gb','GBP',1,0,'desktop');")
   assert(TraceStore.new(path, readonly: true).schema_version == 2, 'Read-only open migrated v2 database')

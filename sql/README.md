@@ -1,6 +1,6 @@
 # SQLite schema and migration
 
-`schema.sql` is the legacy v1 schema. `002_trace.sql` is a one-time migration executed inside `BEGIN IMMEDIATE`, gated by `PRAGMA user_version`. Fresh or unstamped databases also install any missing legacy tables in that transaction. The migration checks foreign keys and reconciles imported observation counts before committing v2; a failure leaves the previous schema and data intact. `003_market_language.sql` upgrades v2 to v3 by adding immutable profile language. Existing profiles keep their IDs and have no explicit language. Any needed migrations run in order in the same transaction. Use `inntrace.rb migrate`, not a standalone shell invocation of the SQL files.
+`schema.sql` is the legacy v1 schema. `trace.sql` is a one-time migration executed inside `BEGIN IMMEDIATE`, gated by `PRAGMA user_version`. Fresh or unstamped databases also install any missing legacy tables in that transaction. The migration checks foreign keys and reconciles imported observation counts before committing v2; a failure leaves the previous schema and data intact. `market_language.sql` upgrades v2 to v3 by adding immutable profile language. Existing profiles keep their IDs and have no explicit language. Any needed migrations run in order in the same transaction. Use `inntrace.rb migrate`, not a standalone shell invocation of the SQL files.
 
 | Tables | Purpose |
 | --- | --- |
