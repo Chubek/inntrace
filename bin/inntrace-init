@@ -1,0 +1,64 @@
+#!/bin/sh
+# Shared implementation used by the generated SysV init scripts.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+service=$1
+case "$service" in work|mcp|proxy|competitors|browser) ;; *) exit 2 ;; esac
+action=${2:-}
+launcher=/opt/inntrace/current/bin/inntrace-service
+piddir=/run/inntrace
+pidfile=$piddir/$service.pid
+log=/var/log/inntrace/$service.log
+
+running() {
+    [ -r "$pidfile" ] && read -r pid < "$pidfile" || return 1
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    start-stop-daemon --status --pidfile "$pidfile" --user inntrace >/dev/null 2>&1 || return 1
+    tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq -- "--supervise" || return 1
+    tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq -- "$service"
+}
+
+if [ "$action" != status ]; then
+    [ "$(id -u)" -eq 0 ] || exit 4
+    install -d -m 0755 "$piddir"
+    exec 9>"$piddir/$service.lock"
+    flock -x 9
+fi
+
+start() {
+    if ! running; then
+        rm -f -- "$pidfile"
+        start-stop-daemon --start --quiet --background --no-close --make-pidfile \
+            --pidfile "$pidfile" --chuid inntrace --chdir /var/lib/inntrace/workspace \
+            --startas "$launcher" -- "$service" --supervise \
+            </dev/null >> "$log" 2>&1 9>&-
+        for delay in 1 2 3 4 5 6 7 8 9 10; do
+            running && return 0
+            sleep 0.2
+        done
+        echo "inntrace-$service did not start; see $log" >&2
+        return 1
+    fi
+}
+
+stop() {
+    if running; then
+        start-stop-daemon --stop --quiet --oknodo --retry TERM/60/KILL/5 --pidfile "$pidfile" --user inntrace
+    fi
+    rm -f -- "$pidfile"
+}
+
+case "$action" in
+    start) start ;;
+    stop) stop ;;
+    restart|force-reload) stop; start ;;
+    status)
+        if running; then
+            echo "inntrace-$service is running (PID $pid)"
+        else
+            echo "inntrace-$service is not running"
+            exit 3
+        fi
+        ;;
+    *) echo "Usage: $0 SERVICE {start|stop|restart|force-reload|status}" >&2; exit 2 ;;
+esac

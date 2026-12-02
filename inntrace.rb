@@ -3,6 +3,8 @@ require_relative 'lib/store'
 require_relative 'lib/provider'
 require_relative 'lib/trace_engine'
 require_relative 'lib/trace_reports'
+require_relative 'lib/cli_help'
+require 'open3'
 
 ROOT = __dir__
 def bounded(value, range)
@@ -79,12 +81,38 @@ end
 
 def run(args)
   command = args.shift
-  if %w[competitors-work competitors-tick competitors-status competitors-resume].include?(command)
+  return CLIHelp.show([]) if command.nil?
+  return CLIHelp.show(args) if CLIHelp::FLAGS.include?(command)
+  return CLIHelp.show([command]) if args.size == 1 && CLIHelp::FLAGS.include?(args.first)
+  return CLIHelp.show(args) if command == 'help'
+  unless CLIHelp::COMMANDS.key?(command)
+    raise ArgumentError, "Unknown command: #{command}. Use `ruby inntrace.rb help`."
+  end
+  if command == 'init'
+    raise ArgumentError, 'Usage: ruby inntrace.rb init [FILE]' if args.size > 1
+    path = File.expand_path(args.first || ENV.fetch('INNTRACE_TOML', File.join(ROOT, 'InnTRACE.toml')))
+    template = File.read(File.join(ROOT, 'InnTRACE.toml.example'))
+    File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0600) { |file| file.write(template) }
+    puts "Created #{path}"
+    return
+  end
+  unless %w[providers tripadvisor].include?(command)
+    path = ENV.fetch('INNTRACE_TOML', File.join(ROOT, 'InnTRACE.toml'))
+    if ENV.key?('INNTRACE_TOML') || File.exist?(path)
+      json, error, result = Open3.capture3('python3', File.join(ROOT, 'lib/inntrace_config.py'), path)
+      raise error.strip unless result.success?
+      ENV.update(JSON.parse(json))
+    end
+  end
+  if CLIHelp::GROUPS['competitors'].last.key?(command)
     require_relative 'lib/competitor_survey'
     return CompetitorSurvey.run(command, args, ROOT)
   end
-  unless %w[plan ingest work migrate status capacity attempts history observations query nightly changes presets audit providers tripadvisor].include?(command)
-    abort 'Usage: ruby inntrace.rb plan | ingest [requests] | work | migrate | status | capacity | attempts [limit] | history/changes/observations PROPERTY ARRIVAL GUESTS NIGHTS | query FROM THROUGH GUESTS NIGHTS PROPERTY... | nightly FROM THROUGH GUESTS PROPERTY... | presets | audit | providers | tripadvisor LOCATION_ID | competitors-work | competitors-tick | competitors-status | competitors-resume'
+  if command == 'validate'
+    raise ArgumentError, 'Usage: ruby inntrace.rb validate' unless args.empty?
+    config = TraceConfig.load(ROOT)
+    puts "Valid survey configuration (#{config.properties.size} properties, #{config.profiles.size} profiles)"
+    return
   end
   if command == 'providers'
     puts JSON.pretty_generate(Provider.supported)

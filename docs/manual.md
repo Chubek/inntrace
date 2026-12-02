@@ -118,8 +118,12 @@ Use `capacity` before expanding a survey. Compare `target_requests_per_day` with
 
 Invoke commands as `ruby inntrace.rb COMMAND`. Use `YYYY-MM-DD` for dates, integer adult and night counts, and canonical property keys (quote keys containing spaces). `FROM` and `THROUGH` are inclusive arrival dates. Report commands read SQLite without issuing provider requests. JSON reports use standard output; diagnostics and capacity warnings go to standard error.
 
+Run `ruby inntrace.rb help` for all command groups, `ruby inntrace.rb help reports` for a group, or `ruby inntrace.rb query --help` for one command. Help uses color in a terminal; set `NO_COLOR` to disable it.
+
 | Command | Arguments | Behavior |
 | --- | --- | --- |
+| `init` | `[FILE]` | Create `InnTRACE.toml` from the example. The path defaults to `INNTRACE_TOML` or the project root. Refuses to overwrite a file. |
+| `validate` | None | Validate the survey JSON and external contracts without opening the database or contacting providers. |
 | `providers` | None | List supported collection provider names. No database or credentials needed. |
 | `plan` | None | Initialize or migrate if needed, reconcile the active horizon and report its end date. No provider requests. |
 | `ingest` | `[REQUESTS]` | Start the eight-worker collector for up to this many reservations (default 1; valid range 1–1,000,000). Drain and print totals grouped by provider, profile and outcome. May reserve fewer requests because of the day boundary, quota, cooldown or available work. Exits with status 1 if any reported outcome is not `success`; an empty result can be a successful run. |
@@ -136,6 +140,8 @@ Invoke commands as `ruby inntrace.rb COMMAND`. Use `YYYY-MM-DD` for dates, integ
 | `nightly` | `FROM THROUGH GUESTS PROPERTY...` | Show latest available one-night EUR totals in the chosen stream. |
 | `query` | `FROM THROUGH GUESTS NIGHTS PROPERTY...` | Show per-arrival EUR percentile summaries in the chosen stream. |
 | `tripadvisor` | `LOCATION_ID` | Fetch listing identity and address via the Content API using `TRIPADVISOR_KEY`. Sends a network request; does not collect prices or update the survey. |
+
+See [competitor commands](competitor-browser.md) and [deployment and MCP](deployment.md) for service management, dataset editing, and TeX reports.
 
 ## Maintain and troubleshoot a survey
 

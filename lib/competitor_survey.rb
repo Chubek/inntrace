@@ -11,6 +11,11 @@ class CompetitorSurvey
     raise 'Unexpected competitor command arguments' unless args.empty?
     mode = ENV.fetch('INNTRACE_BROWSER_MODE', 'live')
     raise 'INNTRACE_BROWSER_MODE must be live or fixture' unless %w[live fixture].include?(mode)
+    file = ENV.fetch('INNTRACE_COMPETITORS', File.join(root, 'competitors.json'))
+    if command == 'competitors-validate'
+      targets = new(nil, mode).load_targets(file)
+      return puts "Valid competitor configuration (#{targets.size} scenarios)"
+    end
     name = mode == 'fixture' ? 'competitors-fixture.sqlite3' : 'competitors.sqlite3'
     path = File.expand_path(ENV.fetch('INNTRACE_COMPETITOR_DB', File.join(root, name)))
     path = File.exist?(path) ? File.realpath(path) : File.join(File.realpath(File.dirname(path)), File.basename(path))
@@ -23,14 +28,15 @@ class CompetitorSurvey
       if command == 'competitors-resume'
         survey.resume
       else
-        survey.work(ENV.fetch('INNTRACE_COMPETITORS', File.join(root, 'competitors.json')),
-                    once: command == 'competitors-tick')
+        survey.work(file, once: command == 'competitors-tick')
       end
     end
   end
 
   def initialize(path, mode, readonly: true)
     @mode = mode
+    return unless path
+
     raise 'Competitor database does not exist' if readonly && !File.file?(path)
     @db = Store.new(path, readonly: readonly, initialize_schema: false)
     tables = @db.sql("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").map { |r| r['name'] }
@@ -60,6 +66,24 @@ class CompetitorSurvey
         JOIN competitor_target t ON t.id=a.target_id ORDER BY a.id DESC LIMIT 20
       SQL
     }
+  end
+
+  def load_targets(file)
+    data = JSON.parse(File.read(file))
+    raise 'competitors.json must map stable property keys to hotel URLs' unless data.is_a?(Hash)
+    targets = data.flat_map do |key, urls|
+      raise 'Invalid competitor property key' unless key.match?(/\A[[:alnum:]][[:alnum:]_.-]{0,127}\z/)
+      urls = Array(urls)
+      raise "Supply a hotel URL for #{key}" if urls.empty?
+      rows = urls.map { |url| target(key, url) }
+      raise "Stay URLs for #{key} must use the same hotel path" unless rows.map { |r| r[:path] }.uniq.one?
+      rows
+    end
+    raise 'Each hotel URL or stay scenario must be unique' unless targets.map { |t| t[:url] }.uniq.size == targets.size
+    if targets.group_by { |t| t[:path] }.values.any? { |rows| rows.map { |r| r[:key] }.uniq.size > 1 }
+      raise 'Use one property key for all scenarios of the same hotel'
+    end
+    targets
   end
 
   def resume
@@ -124,24 +148,6 @@ class CompetitorSurvey
     uri
   rescue URI::InvalidURIError
     nil
-  end
-
-  def load_targets(file)
-    data = JSON.parse(File.read(file))
-    raise 'competitors.json must map stable property keys to hotel URLs' unless data.is_a?(Hash) && !data.empty?
-    targets = data.flat_map do |key, urls|
-      raise 'Invalid competitor property key' unless key.match?(/\A[[:alnum:]][[:alnum:]_.-]{0,127}\z/)
-      urls = Array(urls)
-      raise "Supply a hotel URL for #{key}" if urls.empty?
-      rows = urls.map { |url| target(key, url) }
-      raise "Stay URLs for #{key} must use the same hotel path" unless rows.map { |r| r[:path] }.uniq.one?
-      rows
-    end
-    raise 'Each hotel URL or stay scenario must be unique' unless targets.map { |t| t[:url] }.uniq.size == targets.size
-    if targets.group_by { |t| t[:path] }.values.any? { |rows| rows.map { |r| r[:key] }.uniq.size > 1 }
-      raise 'Use one property key for all scenarios of the same hotel'
-    end
-    targets
   end
 
   def target(key, url)

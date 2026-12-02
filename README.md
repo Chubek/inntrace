@@ -2,9 +2,18 @@
 
 InnTRACE continuously surveys competing accommodation properties. It records whole-stay prices and availability for each arrival, adult count, and stay length without replacing older observations. A Ruby coordinator and eight Ruby ingestion workers collect quotes; SQLite is the durable queue, history, and operational ledger. Statistical reports are optional and do not drive ingestion.
 
+```sh
+ruby inntrace.rb help                   # grouped command reference
+ruby inntrace.rb help reports query     # arguments and behavior for one command
+ruby inntrace.rb init                   # create InnTRACE.toml from the example
+bin/deploy.sh --systemd operator@server # install the collectors and MCP control panel
+```
+
+See [deployment and MCP](docs/deployment.md) for SSH or Telnet, SysV init, reverse proxies, dataset maintenance, and TeX82 reports.
+
 ## Run the offline survey
 
-Use Linux with `/dev/shm` mounted as tmpfs, Ruby 3.1+, and the SQLite 3.38+ CLI with JSON support. No gems or network credentials are required for `demo`. The ten included listings and their prices are synthetic.
+Use Linux with `/dev/shm` mounted as tmpfs, Ruby 3.1+, and the SQLite 3.38+ CLI with JSON support. The `demo` provider needs no network credentials. Install `bigdecimal` if your Ruby distribution packages it separately. The ten included listings and their prices are synthetic.
 
 ```sh
 export INNTRACE_DB="$PWD/demo.sqlite3"
@@ -34,7 +43,7 @@ ruby inntrace.rb query "$today" "$today" 1 1 demo-alder demo-birch
 
 ## Configure competitors and providers
 
-Copy [`trace.example.json`](trace.example.json) to `trace.json`, edit the property keys, provider listing IDs and profiles, and set `INNTRACE_CONFIG` and `INNTRACE_DB`. A property key represents a hotel independently of each provider's listing. The same canonical key can have one current listing per configured provider. Arrivals cover today UTC through today + 364 days; defaults are 1–8 adults and 1–7 nights, one room, no children. Checkout may fall beyond the arrival window. Removing property listings or dimensions stops polling them after restart/replan but retains their observations.
+Copy [`trace.example.json`](trace.example.json) to `trace.json`, edit the property keys, provider listing IDs and profiles, and set `[paths] survey = "trace.json"` in [`InnTRACE.toml`](InnTRACE.toml.example) or set `INNTRACE_CONFIG`. A property key represents a hotel independently of each provider's listing. The same canonical key can have one current listing per configured provider. Arrivals cover today UTC through today + 364 days; defaults are 1–8 adults and 1–7 nights, one room, no children. Checkout may fall beyond the arrival window. Removing property listings or dimensions stops polling them after restart/replan but retains their observations.
 
 `market` is optional per profile and defaults to `nl`. A profile can use a country string such as `"gb"` or an object such as `{"country": "nl", "language": "en"}`. Language is supported only in Google-only and `booking-search`-only profiles and is kept separate in history. Optional named `contracts` extend the built-in provider policy with settings such as quota and retention. See [market profiles and provider contracts](docs/trace-operations.md#market-profiles-and-provider-contracts) for examples and precedence.
 

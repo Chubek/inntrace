@@ -1,0 +1,58 @@
+#!/usr/bin/expect -f
+# A Telnet login shell is line-oriented, so send the archive as base64.
+set timeout 45
+lassign $argv host port user archive setup install nonce
+set password $env(INNTRACE_TELNET_PASSWORD)
+unset env(INNTRACE_TELNET_PASSWORD)
+set ready "INNTRACE_READY_$nonce"
+set result "INNTRACE_RESULT_$nonce"
+set delimiter "INNTRACE_ARCHIVE_$nonce"
+set prompt {[$#%] *(?:\x1b\[[0-9;?]*[A-Za-z] *)*$}
+
+proc failed {message} { puts stderr $message; exit 1 }
+log_user 0
+spawn -noecho telnet $host $port
+expect {
+    -nocase -re {login: *$} { send -- "$user\r" }
+    timeout { failed "Timed out waiting for the Telnet login prompt" }
+    eof { failed "Telnet closed before login" }
+}
+set got_prompt 0
+expect {
+    -nocase -re {password: *$} { send -- "$password\r" }
+    -re $prompt { set got_prompt 1 }
+    timeout { failed "Timed out waiting for the Telnet password prompt" }
+    eof { failed "Telnet closed before authentication" }
+}
+unset password
+if {!$got_prompt} {
+    expect {
+        -re $prompt {}
+        -nocase -re {login: *$} { failed "Telnet login failed" }
+        timeout { failed "Timed out waiting for the remote shell prompt" }
+        eof { failed "Telnet closed before the shell started" }
+    }
+}
+set transfer "sed -n '/^$delimiter\$/q; p' | base64 -d > \"\$stage/payload\""
+send -- "$setup && stty -echo && printf '\\n%s\\n' '$ready' && { status=0; ( $transfer ) && ( $install ) || status=\$?; rm -rf -- \"\$stage\"; trap - EXIT; stty echo; printf '\\n%s:%s\\n' '$result' \"\$status\"; }\r"
+expect {
+    -re "\\r?\\n$ready\\r?\\n" {}
+    timeout { failed "Remote Telnet shell did not initialize the upload" }
+    eof { failed "Telnet closed before upload" }
+}
+set file [open $archive rb]
+while {![eof $file]} {
+    set chunk [read $file 1920]
+    if {[string length $chunk] > 0} {
+        send -- "[binary encode base64 $chunk]\r"
+    }
+}
+close $file
+send -- "$delimiter\r"
+log_user 1
+set timeout 900
+expect {
+    -re "${result}:(\[0-9\]+)" { exit $expect_out(1,string) }
+    timeout { failed "Timed out waiting for the remote installer" }
+    eof { failed "Telnet closed before the installer returned a status" }
+}

@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Launch one InnTRACE daemon with the deployed settings."""
+
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import threading
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "lib"))
+
+from inntrace_config import Config
+from inntrace_proxy import Proxy
+from inntrace_services import DEPLOYMENT_FILE, ETC, STATE, load_deployment
+
+
+def main(service, mode=None):
+    os.umask(0o077)
+    os.environ.setdefault("INNTRACE_TOML", str(STATE / "workspace" / "InnTRACE.toml"))
+    os.environ.setdefault("INNTRACE_DEPLOYMENT", str(DEPLOYMENT_FILE))
+    os.environ.setdefault("HOME", str(STATE / "workspace"))
+    config = Config()
+    deployment = load_deployment()
+    env = config.environment() | config.ruby_overrides()
+    if (root / ".gems").is_dir():
+        env["GEM_PATH"] = str(root / ".gems") + os.pathsep + env.get("GEM_PATH", "")
+    if service == "work":
+        for line in (ETC / "credentials.env").read_text(encoding="utf-8").splitlines():
+            name, _, value = line.partition("=")
+            if name in ("BOOKING_TOKEN", "BOOKING_AFFILIATE_ID", "SERPAPI_KEY"):
+                env.setdefault(name, value)
+    ruby = ["ruby", str(root / "inntrace.rb")]
+    python = str(root / ".venv/bin/python")
+
+    if mode == "--check":
+        if service == "proxy":
+            return Proxy(config, deployment).run(check=True)
+        if service == "work":
+            return subprocess.call(["ruby", "-r", str(root / "lib/trace_config.rb"), "-e",
+                                    "TraceConfig.load(ARGV.fetch(0)).validate_live!", str(root)], env=env)
+        if service == "competitors":
+            if env.get("INNTRACE_BROWSER_MODE", "live") == "live":
+                if env.get("INNTRACE_RETENTION_AUTHORIZED") != "yes":
+                    raise ValueError("Set survey.retention_authorized before enabling the live browser")
+                cap = int(env.get("INNTRACE_BROWSER_DAILY_REQUESTS", "0"))
+                if not 1 <= cap <= 10000:
+                    raise ValueError("Set browser.daily_requests to an authorized live request cap")
+            return subprocess.call([*ruby, "competitors-validate"], env=env)
+        if service == "mcp":
+            return subprocess.call([python, str(root / "bin/mcp.py"), "--http", "--check"], env=env)
+    if service == "proxy" and mode == "--foreground":
+        return Proxy(config, deployment).run()
+    commands = {
+        "work": [*ruby, "work"],
+        "competitors": [*ruby, "competitors-work"],
+        "browser": [str(root / "bin/inntrace-browser"), deployment.get("lightpanda", "")],
+        "mcp": [python, str(root / "bin/mcp.py"), "--http"],
+        "proxy": [str(root / "bin/inntrace-service"), "proxy", "--foreground"],
+    }
+    command = commands[service]
+    if mode != "--supervise":
+        os.execvpe(command[0], command, env)
+
+    # SysV init does not supervise foreground processes itself.
+    stopping = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stopping.set())
+    signal.signal(signal.SIGINT, lambda *_: stopping.set())
+    while not stopping.is_set():
+        with subprocess.Popen(command, env=env) as process:
+            while process.poll() is None and not stopping.wait(0.25):
+                pass
+            if stopping.is_set() and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=45)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+            elif process.returncode == 0:
+                return 0
+        if not stopping.is_set():
+            print(f"{service} exited with status {process.returncode}; restarting in 5s", file=sys.stderr, flush=True)
+            stopping.wait(5)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"InnTRACE service: {error}")

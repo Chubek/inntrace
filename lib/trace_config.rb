@@ -16,8 +16,19 @@ class TraceConfig
 
   def self.load(root)
     if ENV['INNTRACE_CONFIG']
-      return new(JSON.parse(File.read(ENV.fetch('INNTRACE_CONFIG'))))
+      data = JSON.parse(File.read(ENV.fetch('INNTRACE_CONFIG')))
+      if ENV['INNTRACE_CONTRACTS']
+        external = JSON.parse(File.read(ENV.fetch('INNTRACE_CONTRACTS')))
+        raise 'Survey configuration must be an object' unless data.is_a?(Hash)
+        local = data.fetch('contracts', {})
+        raise 'Contracts must be an object' unless external.is_a?(Hash) && local.is_a?(Hash)
+        conflicts = local.keys & external.keys
+        raise "Duplicate contract IDs: #{conflicts.join(', ')}" unless conflicts.empty?
+        data['contracts'] = local.merge(external)
+      end
+      return new(data)
     end
+    raise 'External contracts require a multi-provider survey configuration' if ENV['INNTRACE_CONTRACTS']
     provider = ENV.fetch('INNTRACE_PROVIDER', 'demo')
     file = ENV.fetch('INNTRACE_PROPERTIES',
       File.join(root, provider == 'demo' ? 'properties.example.json' : 'properties.json'))

@@ -1,0 +1,44 @@
+# Copy with `ruby inntrace.rb init`. Relative paths are relative to this file.
+# Existing environment variables override the equivalent TOML settings.
+[paths]
+# survey = "trace.json"          # Multi-provider configuration (see trace.example.json)
+# properties = "properties.json" # Legacy single-provider listing map
+# contracts = "contracts.json"   # Additional named contracts for the multi-provider survey
+# database = "trace.sqlite3"     # Default: trace.sqlite3 or <provider>.sqlite3
+competitors = "competitors.json"
+# competitor_database = "competitors.sqlite3" # Fixture mode uses a separate default
+# competitor_demand = "demand.json"
+
+[survey]
+# provider = "demo"             # Single-provider settings; ignored when paths.survey is set
+# market = "nl"
+# spacing_seconds = 0
+# daily_requests = 1000
+# monthly_requests = 31000
+# retention_authorized = false   # Also used by the live browser collector
+
+[browser]
+mode = "live"                    # "fixture" is for local testing
+port = 18893
+# daily_requests = 40            # Set your authorized cap before enabling live collection
+# spacing_seconds = 60
+# fixture_port = 18894
+
+[mcp]
+port = 8765                      # Streamable HTTP endpoint: http://127.0.0.1:8765/mcp
+# token_file = "/etc/inntrace/mcp.token"  # Deployment's default; local HTTP can use INNTRACE_MCP_TOKEN
+# report_provider = "demo"
+# report_profile = "nl/EUR"
+# tex_engine = "/opt/inntrace/current/bin/tex82"
+# tex_fonts = "/path/to/fonts"   # Directory containing cmtt10.tfm; otherwise use kpsewhich
+
+[proxy]
+# kind = "caddy"                # nginx, caddy, apache2 or cloudflared
+# For a Cloudflare Quick Tunnel, set kind = "cloudflared" and omit named tunnel settings.
+# hostname = "mcp.example.com"
+# port = 8443                    # HTTPS port for nginx, Caddy and Apache
+# certificate = "/path/to/fullchain.pem"
+# private_key = "/path/to/key.pem"
+# apache_modules = "/usr/lib/apache2/modules"
+# tunnel = "your-tunnel-uuid"    # Cloudflare named tunnel
+# credentials = "/path/to/tunnel-credentials.json"
