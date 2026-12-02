@@ -49,3 +49,7 @@ A one-night quote is a directly observed nightly price; a multi-night quote is a
 `observations` returns raw normalized history; `changes` reports changes in price, availability, or tax treatment. `history` groups consecutive identical observations within a provider/listing/profile. These commands include cached observations and distinguish them from fresh ones. Use `INNTRACE_REPORT_PROVIDER` and `INNTRACE_REPORT_PROFILE` to narrow history or attempts. `query` and `nightly` retain their existing EUR output and require those filters when more than one EUR stream matches. `query` uses the latest eligible quote per property and arrival; it chooses P40 when P50 − P40 is strictly below EUR 5, otherwise P50. Neither report mixes currencies or provider streams.
 
 See the [user manual](docs/manual.md) for a worked survey, report interpretation, the command reference, and troubleshooting. The [operations guide](docs/trace-operations.md) covers deployment, scheduling, and IPC. See also the [SQL notes](sql/README.md) and [test instructions](test/README.md).
+
+## Booking.com competitor pages
+
+The [Lightpanda collector](docs/competitor-browser.md) runs four workers against a sandboxed browser daemon. Copy [`competitors.example.json`](competitors.example.json) to `competitors.json` and use your existing InnTRACE property keys and public hotel URLs. The collector keeps its page cache and structured history in a dedicated SQLite database.

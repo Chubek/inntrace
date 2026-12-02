@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ]; then
+  echo "Usage: sh bin/inntrace-browser /path/to/lightpanda" >&2
+  exit 2
+fi
+
+binary=$(realpath "$1")
+test -x "$binary"
+port=${INNTRACE_BROWSER_PORT:-18893}
+case ${INNTRACE_BROWSER_MODE:-live} in
+  live) set -- --block-private-networks ;;
+  fixture) set -- --block-cidrs 0.0.0.0/0 --block-cidrs ::/0 --block-cidrs -127.0.0.1/32 ;;
+  *) echo 'INNTRACE_BROWSER_MODE must be live or fixture' >&2; exit 2 ;;
+esac
+
+exec bwrap --unshare-user --disable-userns --unshare-pid --unshare-ipc --unshare-uts \
+  --die-with-parent --new-session --cap-drop ALL \
+  --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
+  --ro-bind "$binary" /lightpanda \
+  --ro-bind "$(realpath /etc/resolv.conf)" /etc/resolv.conf \
+  --ro-bind "$(realpath /etc/ssl/certs/ca-certificates.crt)" /etc/ssl/certs/ca-certificates.crt \
+  --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --clearenv \
+  --setenv HOME /tmp --setenv LIGHTPANDA_DISABLE_TELEMETRY 1 \
+  -- /lightpanda mcp --host 127.0.0.1 --port "$port" --http-session-timeout 120 \
+  --obey-robots --tools goto,structuredData,extract,markdown,getUrl "$@"

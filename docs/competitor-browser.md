@@ -1,0 +1,69 @@
+# Booking.com competitor pages
+
+`competitors.json` maps stable InnTRACE property keys to public Booking.com hotel URLs. The key and URL are the only required data. Reuse an existing property key to join browser history to other InnTRACE data. Display name, address, ratings, amenities and room names are extracted when the page presents them.
+
+```json
+{
+  "canal-hotel": "https://www.booking.com/hotel/nl/your-competitor.html"
+}
+```
+
+For specific stays, supply an array of URLs for the same hotel path. You can include a `checkin` and `checkout` pair (`YYYY-MM-DD`), `group_adults` (1–50), `group_children=0`, `no_rooms=1`, `selected_currency`, or `lang`. The collector drops other query parameters and fragments and stops dispatching a dated URL after its check-in day. It does not generate stay dates from a bare URL. The requested dates, guest count and currency are request context; display text alone does not verify a priced offer.
+
+## Start the sandbox and workers
+
+Build the submodule with its documented dependencies (including Zig and Rust):
+
+```sh
+git submodule update --init third_party/browser
+make -C third_party/browser download-v8
+make -C third_party/browser build
+systemd-run --user --unit=inntrace-lightpanda --property=Restart=on-failure \
+  "$PWD/bin/inntrace-browser" "$PWD/third_party/browser/zig-out/bin/lightpanda"
+```
+
+The launcher uses Linux Bubblewrap with private filesystem and process namespaces, ephemeral storage, a read-only Lightpanda binary, and no inherited environment. Lightpanda exposes its native MCP tools on `127.0.0.1:18893`, obeys `robots.txt`, and blocks requests to private/internal networks in live mode. Use a trusted host account: the loopback MCP endpoint has no authentication. Set `INNTRACE_BROWSER_PORT` on both services to use a different port.
+
+Use the live collector only if your agreement authorizes competitive collection and historical retention. Set the daily cap to your permitted number of **top-level page navigations** (a navigation can also load subresources).
+
+```sh
+export INNTRACE_RETENTION_AUTHORIZED=yes
+export INNTRACE_BROWSER_DAILY_REQUESTS=40  # Example; use your allowed cap.
+ruby inntrace.rb competitors-work
+```
+
+`competitors-work` starts four workers and sleeps until a target is due. It can run under a user service manager with the same environment. To use cron instead, run `competitors-tick` with the same environment and working directory (for example, once per minute). Each tick starts four workers, claims up to four currently eligible attempts, and exits rather than waiting for the next due time. Run one scheduling method per database; a coordinator lock prevents overlapping pools. Restart the continuous worker pool to pick up changes to the competitor list.
+
+```cron
+* * * * * cd /path/to/inntrace && /usr/bin/ruby inntrace.rb competitors-tick
+```
+
+`competitors-status` shows persisted due times, cached-page freshness, cooldowns and recent attempts. After resolving an access pause with the provider, stop the worker pool and run `competitors-resume` before starting it again.
+
+## How intervals adapt
+
+- Successful pages start at a 24-hour cadence. Changes to normalized facts shorten it; repeated identical facts lengthen it. Friday through Sunday get a shorter interval and scenarios for more than two adults get a longer one. An average of recent navigation latency can slow both refreshes and dispatch spacing. The live successful-refresh interval stays between 3 hours and 7 days.
+- To incorporate real-world and online demand, set `INNTRACE_COMPETITOR_DEMAND` to a JSON file keyed by property. On successful refresh, the scheduler uses samples no more than 24 hours old. Each input increases refresh frequency by up to one baseline unit (one extra unit at 20 bookings or 200 searches, for up to 3× when both are high). Missing or stale samples are neutral. Use aggregate counts from sources you are authorized to use; neither signal is inferred from Booking.com errors or sold-out pages.
+
+  ```json
+  {
+    "canal-hotel": {
+      "as_of": "2026-12-02T12:00:00Z",
+      "bookings_24h": 12,
+      "searches_24h": 85
+    }
+  }
+  ```
+
+- Live workers share the UTC daily cap and a minimum 60-second gap between reservations (`INNTRACE_BROWSER_SPACING` can set it, minimum 30 seconds). An HTTP 429 triggers a shared cooldown starting at 1 hour, up to 24 hours for repeat throttling. Access denials, detected bot challenges and `robots.txt` denials pause the whole pool until explicitly cleared. Network or upstream failures back off without replacing successful cached pages.
+
+## Read the data
+
+The database defaults to `competitors.sqlite3` (`INNTRACE_COMPETITOR_DB` overrides it). `competitor_cached_pages` holds the latest successful bounded markdown and structured metadata per URL, with fetch and expiry timestamps. `competitor_history` contains append-only structured observations, including the displayed price and availability text when found. These are page observations, so they do not feed the existing normalized whole-stay quote reports in `sql/`.
+
+```sh
+sqlite3 -header -column competitors.sqlite3 \
+  "SELECT property_id, datetime(observed_at, 'unixepoch'), name, rating, review_count FROM competitor_history ORDER BY observed_at DESC LIMIT 20;"
+```
+
+For local fixture verification, use `INNTRACE_BROWSER_MODE=fixture` on both services and point `INNTRACE_COMPETITORS` to a file of `http://127.0.0.1:18894/hotel/...` fixture URLs (override the fixture port with `INNTRACE_BROWSER_FIXTURE_PORT`). This mode uses a separate database by default, permits only loopback browser traffic, and refreshes on a seconds-scale cadence.

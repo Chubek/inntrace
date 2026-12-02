@@ -1,3 +1,4 @@
 *.sqlite3*
 properties.json
 trace.json
+competitors.json

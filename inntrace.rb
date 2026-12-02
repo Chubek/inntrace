@@ -79,8 +79,12 @@ end
 
 def run(args)
   command = args.shift
+  if %w[competitors-work competitors-tick competitors-status competitors-resume].include?(command)
+    require_relative 'lib/competitor_survey'
+    return CompetitorSurvey.run(command, args, ROOT)
+  end
   unless %w[plan ingest work migrate status capacity attempts history observations query nightly changes presets audit providers tripadvisor].include?(command)
-    abort 'Usage: ruby inntrace.rb plan | ingest [requests] | work | migrate | status | capacity | attempts [limit] | history/changes/observations PROPERTY ARRIVAL GUESTS NIGHTS | query FROM THROUGH GUESTS NIGHTS PROPERTY... | nightly FROM THROUGH GUESTS PROPERTY... | presets | audit | providers | tripadvisor LOCATION_ID'
+    abort 'Usage: ruby inntrace.rb plan | ingest [requests] | work | migrate | status | capacity | attempts [limit] | history/changes/observations PROPERTY ARRIVAL GUESTS NIGHTS | query FROM THROUGH GUESTS NIGHTS PROPERTY... | nightly FROM THROUGH GUESTS PROPERTY... | presets | audit | providers | tripadvisor LOCATION_ID | competitors-work | competitors-tick | competitors-status | competitors-resume'
   end
   if command == 'providers'
     puts JSON.pretty_generate(Provider.supported)
