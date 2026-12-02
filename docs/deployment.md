@@ -62,6 +62,8 @@ bin/deploy.sh --cloudflared --proxy-host mcp.example.com \
 
 With `--cloudflared` (also spelled `--claudflared`) and no named tunnel settings, deployment starts a Quick Tunnel and prints the URL assigned by Cloudflare, including `/mcp`. The address can change when `cloudflared` restarts; its startup log is in `/var/log/inntrace/proxy.log`. A named tunnel uses your configured hostname instead. Set up that tunnel and its DNS route in Cloudflare before deploying.
 
+If Cloudflare rate-limits Quick Tunnel provisioning (`HTTP 429`), the proxy retries in the background with increasing delays. If deployment is still waiting for a URL after 45 seconds, it reports the tunnel as pending and prints the working loopback endpoint. Use SSH port forwarding in the meantime, and check `proxy.log` for the public URL once Cloudflare assigns it.
+
 ### Tools
 
 | Tool | Use |

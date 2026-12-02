@@ -29,7 +29,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "lib"))
 
 from inntrace_config import Config, DATA_FILES
-from inntrace_proxy import PROXIES, Proxy, mcp_port, port_number, read_quick_tunnel_origin
+from inntrace_proxy import PROXIES, QUICK_TUNNEL_RATE_LIMITED, Proxy, mcp_port, port_number, read_quick_tunnel_state
 from inntrace_services import (
     ACTIONS, ACTION_SERVICES, CURRENT, DEPLOYMENT_FILE, ETC, INSTALL, LOGS, QUICK_TUNNEL_ORIGIN, STATE,
     enabled_services, mcp_token_file,
@@ -427,11 +427,15 @@ def verify_started(settings, config):
             raise ValueError(f"inntrace-{service} is not running; see {LOGS / (service + '.log')}")
     if proxy.quick_tunnel:
         deadline = time.monotonic() + 45
-        while time.monotonic() < deadline:
-            if origin := read_quick_tunnel_origin():
-                return origin
+        while True:
+            state = read_quick_tunnel_state()
+            if state is not None and state != QUICK_TUNNEL_RATE_LIMITED:
+                return state
+            if time.monotonic() >= deadline:
+                if state == QUICK_TUNNEL_RATE_LIMITED:
+                    return None
+                raise ValueError(f"cloudflared did not announce a Quick Tunnel URL; see {LOGS / 'proxy.log'}")
             time.sleep(0.5)
-        raise ValueError(f"cloudflared did not announce a Quick Tunnel URL; see {LOGS / 'proxy.log'}")
     return proxy.origin or f"http://127.0.0.1:{port}"
 
 
@@ -527,9 +531,13 @@ def install(package_dir):
                     DEPLOYMENT_FILE.unlink(missing_ok=True)
                 raise
     print(f"InnTRACE deployed. Configuration: {TOML}")
-    if settings.get("quick_tunnel"):
-        print(f"Cloudflare Quick Tunnel: {origin}")
-    print(f"MCP: {origin}/mcp")
+    if origin is None:
+        print(f"Cloudflare Quick Tunnel pending: HTTP 429; the proxy will retry. See {LOGS / 'proxy.log'}.")
+        print(f"MCP (loopback): http://127.0.0.1:{mcp_port(config, settings)}/mcp")
+    else:
+        if settings.get("quick_tunnel"):
+            print(f"Cloudflare Quick Tunnel: {origin}")
+        print(f"MCP: {origin}/mcp")
     print(f"Bearer token file: {mcp_token_file(config, settings)}; logs: {LOGS}")
 
 

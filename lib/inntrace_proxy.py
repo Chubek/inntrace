@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 from inntrace_services import QUICK_TUNNEL_ORIGIN
@@ -18,33 +19,90 @@ PROXIES = ("cloudflared", "nginx", "caddy", "apache2")
 DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 QUICK_ORIGIN = re.compile(rf"https://{DNS_LABEL}\.trycloudflare\.com")
 QUICK_BANNER = re.compile(rf"\|\s*({QUICK_ORIGIN.pattern})\s*\|")
+QUICK_RATE_LIMIT = re.compile(r"quick tunnel provisioning failed with status 429\b", re.IGNORECASE)
+QUICK_TUNNEL_RATE_LIMITED = "rate-limited"
 
 
-def read_quick_tunnel_origin():
+def read_quick_tunnel_state():
     try:
         fd = os.open(QUICK_TUNNEL_ORIGIN, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as file:
             if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
                 return None
-            match = QUICK_ORIGIN.fullmatch(file.read(128).decode("ascii").rstrip("\n"))
-            return match.group() if match else None
+            value = file.read(128).decode("ascii").rstrip("\n")
+            return value if value == QUICK_TUNNEL_RATE_LIMITED or QUICK_ORIGIN.fullmatch(value) else None
     except (OSError, UnicodeError):
         return None
 
 
-def publish_quick_tunnel_origin(output):
+def read_quick_tunnel_origin():
+    state = read_quick_tunnel_state()
+    return None if state == QUICK_TUNNEL_RATE_LIMITED else state
+
+
+def write_quick_tunnel_state(value):
+    fd, candidate = tempfile.mkstemp(dir=QUICK_TUNNEL_ORIGIN.parent, prefix=".cloudflare-origin-")
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as file:
+            file.write(value + "\n")
+        os.replace(candidate, QUICK_TUNNEL_ORIGIN)
+    finally:
+        Path(candidate).unlink(missing_ok=True)
+
+
+def relay_quick_tunnel_output(output):
+    rate_limited = False
     for line in output:
         sys.stderr.write(line)
         sys.stderr.flush()
-        match = QUICK_BANNER.search(line)
-        if match:
-            fd, candidate = tempfile.mkstemp(dir=QUICK_TUNNEL_ORIGIN.parent, prefix=".cloudflare-origin-")
-            try:
-                with os.fdopen(fd, "w", encoding="ascii") as file:
-                    file.write(match[1] + "\n")
-                os.replace(candidate, QUICK_TUNNEL_ORIGIN)
-            finally:
-                Path(candidate).unlink(missing_ok=True)
+        if match := QUICK_BANNER.search(line):
+            write_quick_tunnel_state(match[1])
+            rate_limited = False
+        elif QUICK_RATE_LIMIT.search(line):
+            write_quick_tunnel_state(QUICK_TUNNEL_RATE_LIMITED)
+            rate_limited = True
+    return rate_limited
+
+
+def run_quick_tunnel(command):
+    QUICK_TUNNEL_ORIGIN.unlink(missing_ok=True)
+    stopping = False
+    process = None
+
+    def stop(*_):
+        nonlocal stopping
+        stopping = True
+        if process is not None:
+            process.terminate()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    delay = 15
+    try:
+        while not stopping:
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  encoding="utf-8", errors="replace") as process:
+                try:
+                    if stopping:
+                        process.terminate()
+                    rate_limited = relay_quick_tunnel_output(process.stdout)
+                    status = process.wait()
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+            if stopping:
+                break
+            if not rate_limited:
+                return status
+            print(f"Cloudflare rate-limited Quick Tunnel provisioning (HTTP 429); retrying in {delay}s",
+                  file=sys.stderr, flush=True)
+            retry_at = time.monotonic() + delay
+            while not stopping and (remaining := retry_at - time.monotonic()) > 0:
+                time.sleep(min(remaining, 0.5))
+            delay = min(delay * 2, 300)
+        return 0
+    finally:
+        QUICK_TUNNEL_ORIGIN.unlink(missing_ok=True)
 
 
 def port_number(value, label, minimum=1024):
@@ -242,20 +300,9 @@ ProxyPassMatch "^(/mcp)$" "http://{self.upstream}$1"
                 else:
                     check_command = command + ["-t"]
                 return subprocess.run(check_command, check=True).returncode
-            options = {}
             if self.quick_tunnel:
-                QUICK_TUNNEL_ORIGIN.unlink(missing_ok=True)
-                options = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT,
-                           "encoding": "utf-8", "errors": "replace"}
-            with subprocess.Popen(command, **options) as process:
+                return run_quick_tunnel(command)
+            with subprocess.Popen(command) as process:
                 signal.signal(signal.SIGTERM, lambda *_: process.terminate())
                 signal.signal(signal.SIGINT, lambda *_: process.terminate())
-                try:
-                    if self.quick_tunnel:
-                        publish_quick_tunnel_origin(process.stdout)
-                    return process.wait()
-                finally:
-                    if self.quick_tunnel:
-                        QUICK_TUNNEL_ORIGIN.unlink(missing_ok=True)
-                        if process.poll() is None:
-                            process.terminate()
+                return process.wait()
