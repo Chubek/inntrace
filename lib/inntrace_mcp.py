@@ -207,19 +207,33 @@ def tex_source(command, report):
     return preamble + "\n".join(pages) + "\n\\end\n"
 
 
-def build_server(panel, port, public_origin=None):
+def build_server(panel, port, public_origin=None, *, host="127.0.0.1", allowed_hosts=None,
+                 allowed_origins=None):
     from anyio import to_thread
     from mcp import types
     from mcp.server.fastmcp import FastMCP
     from mcp.server.transport_security import TransportSecuritySettings
 
-    hosts = [f"127.0.0.1:{port}", f"localhost:{port}"]
-    origins = [f"http://{host}" for host in hosts]
+    host = host or "127.0.0.1"
+
+    def host_port(name):
+        return f"[{name}]:{port}" if ":" in name else f"{name}:{port}"
+
+    hosts = list(dict.fromkeys((host_port("127.0.0.1"), host_port("localhost"), host_port(host))))
+    origins = [f"http://{name}" for name in hosts]
     if public_origin:
         origins.append(public_origin)
         hosts.append(urlsplit(public_origin).netloc)
+    if allowed_hosts:
+        hosts = allowed_hosts
+    if allowed_origins:
+        origins = allowed_origins
+    # A wildcard is an explicit request to rely on the bearer token alone.  It
+    # is useful behind a container port mapping, where the external Host is
+    # not known when the process starts.
+    dns_rebinding = "*" not in hosts and "*" not in origins
     server = FastMCP("InnTRACE", json_response=True, stateless_http=True, transport_security=TransportSecuritySettings(
-        enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=origins))
+        enable_dns_rebinding_protection=dns_rebinding, allowed_hosts=hosts, allowed_origins=origins))
 
     def background_tool(**options):
         def register(function):
@@ -331,7 +345,7 @@ def build_server(panel, port, public_origin=None):
     return server
 
 
-def serve_http(server, port, token, *, quick_tunnel=False):
+def serve_http(server, port, token, *, quick_tunnel=False, host="127.0.0.1"):
     import uvicorn
     from starlette.responses import Response
 
@@ -364,13 +378,13 @@ def serve_http(server, port, token, *, quick_tunnel=False):
             return
         await app(scope, receive, send)
 
-    uvicorn.run(authenticated, host="127.0.0.1", port=port, proxy_headers=False)
+    uvicorn.run(authenticated, host=host, port=port, proxy_headers=False)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="InnTRACE MCP control panel (stdio or authenticated loopback HTTP).")
+    parser = argparse.ArgumentParser(description="InnTRACE MCP control panel (stdio or authenticated HTTP).")
     parser.add_argument("--config", type=Path, help="override INNTRACE_TOML for standalone operation")
-    parser.add_argument("--http", action="store_true", help="serve Streamable HTTP on 127.0.0.1 at /mcp")
+    parser.add_argument("--http", action="store_true", help="serve Streamable HTTP at /mcp")
     parser.add_argument("--check", action="store_true", help="validate MCP configuration and exit")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -380,16 +394,28 @@ def main():
         deployment = load_deployment()
         port = mcp_port(config, deployment)
         panel = Panel(config, deployment)
-        server = build_server(panel, port, deployment.get("public_origin"))
+        host = os.environ.get("INNTRACE_MCP_HOST", "127.0.0.1")
+        if not host or any(char.isspace() or char in "/\\" for char in host):
+            raise ValueError("INNTRACE_MCP_HOST must be an IP address or hostname")
+
+        def split(name):
+            value = os.environ.get(name)
+            return [item.strip() for item in value.split(",") if item.strip()] if value else None
+
+        public_origin = os.environ.get("INNTRACE_MCP_PUBLIC_ORIGIN") or deployment.get("public_origin")
+        server = build_server(panel, port, public_origin, host=host,
+                              allowed_hosts=split("INNTRACE_MCP_ALLOWED_HOSTS"),
+                              allowed_origins=split("INNTRACE_MCP_ALLOWED_ORIGINS"))
         if args.http:
             token = os.environ.get("INNTRACE_MCP_TOKEN")
             if not token:
-                path = mcp_token_file(config, deployment)
+                token_path = os.environ.get("INNTRACE_MCP_TOKEN_FILE")
+                path = Path(token_path) if token_path else mcp_token_file(config, deployment)
                 token = path.read_text(encoding="ascii").strip() if path else ""
             if not token.isascii() or not 32 <= len(token) <= 512 or any(not 33 <= ord(c) <= 126 for c in token):
                 raise ValueError("HTTP needs a 32–512 character ASCII bearer token without spaces")
             if not args.check:
-                serve_http(server, port, token, quick_tunnel=deployment.get("quick_tunnel", False))
+                serve_http(server, port, token, quick_tunnel=deployment.get("quick_tunnel", False), host=host)
         elif not args.check:
             server.run(transport="stdio")
     except ModuleNotFoundError as error:

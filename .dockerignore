@@ -1,0 +1,28 @@
+.git
+**/.git
+**/.git/**
+
+# Local state, credentials and databases
+InnTRACE.toml
+properties.json
+trace.json
+competitors.json
+agent-state/
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.lock
+.env
+.venv/
+__pycache__/
+*.pyc
+
+# Build products and caches
+bin/tex82
+third_party/browser/zig-out/
+third_party/browser/.zig-cache/
+third_party/browser/.lp-cache/
+third_party/browser/zig-cache/
+third_party/browser/zig-pkg/
+third_party/browser/v8/
+third_party/browser/src/snapshot.bin
+third_party/browser/src/rust/target/

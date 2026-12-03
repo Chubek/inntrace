@@ -15,6 +15,16 @@ case ${INNTRACE_BROWSER_MODE:-live} in
   *) echo 'INNTRACE_BROWSER_MODE must be live or fixture' >&2; exit 2 ;;
 esac
 
+set -- mcp --host 127.0.0.1 --port "$port" --http-session-timeout 120 \
+  --obey-robots --tools goto,structuredData,extract,markdown,getUrl "$@"
+
+# Docker hosts sometimes disallow the namespace operations bwrap needs.  This
+# opt-out runs the same browser without the extra sandbox; callers that use it
+# must provide process isolation themselves.
+if [ "${INNTRACE_BROWSER_SANDBOX:-bwrap}" = none ]; then
+  exec "$binary" "$@"
+fi
+
 exec bwrap --unshare-user --disable-userns --unshare-pid --unshare-ipc --unshare-uts \
   --die-with-parent --new-session --cap-drop ALL \
   --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
@@ -23,5 +33,4 @@ exec bwrap --unshare-user --disable-userns --unshare-pid --unshare-ipc --unshare
   --ro-bind "$(realpath /etc/ssl/certs/ca-certificates.crt)" /etc/ssl/certs/ca-certificates.crt \
   --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --clearenv \
   --setenv HOME /tmp --setenv LIGHTPANDA_DISABLE_TELEMETRY 1 \
-  -- /lightpanda mcp --host 127.0.0.1 --port "$port" --http-session-timeout 120 \
-  --obey-robots --tools goto,structuredData,extract,markdown,getUrl "$@"
+  -- /lightpanda "$@"

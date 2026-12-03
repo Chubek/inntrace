@@ -41,6 +41,8 @@ Without a reverse proxy, forward the loopback port and connect your client to `h
 ssh -N -L 8765:127.0.0.1:8765 operator@192.0.2.10
 ```
 
+Standalone HTTP binds loopback by default. `INNTRACE_MCP_HOST` changes the listener, and `INNTRACE_MCP_ALLOWED_HOSTS` / `INNTRACE_MCP_ALLOWED_ORIGINS` set the SDK's Host and Origin allowlists; `*` disables that SDK check and leaves the bearer token as the only application-level control. Use these settings only behind a trusted network or a TLS reverse proxy. The [Docker guide](docker.md) uses them for a port-mapped container.
+
 ### Install a reverse proxy
 
 Install the selected proxy binary on the server before deploying. `deploy.sh` manages a dedicated `inntrace-proxy` service; settings may come from `[proxy]` in the deployed TOML or from the deployment command. An explicit deployment flag overrides its TOML equivalent. Rerun deployment to apply changes to the proxy or HTTP port. `--no-proxy` removes the proxy daemon.

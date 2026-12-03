@@ -9,7 +9,7 @@ ruby inntrace.rb init                   # create InnTRACE.toml from the example
 bin/deploy.sh --systemd operator@server # install the collectors and MCP control panel
 ```
 
-See [deployment and MCP](docs/deployment.md) for SSH or Telnet, SysV init, reverse proxies, dataset maintenance, and TeX82 reports.
+See [deployment and MCP](docs/deployment.md) for SSH or Telnet, SysV init, reverse proxies, dataset maintenance, and TeX82 reports. To build the browser and run the authenticated MCP harness in a container, see [Docker](docs/docker.md).
 
 ## Run the offline survey
 

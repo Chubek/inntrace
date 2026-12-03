@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Command-line harness for an InnTRACE MCP endpoint.
+
+The same harness works locally (stdio is not covered here) and against a
+container or remote host.  It intentionally exposes the generic MCP surface:
+call a tool, run a read-only report, or inspect the available tools.
+
+Examples:
+    inntrace-harness tools
+    inntrace-harness report status
+    inntrace-harness report observations demo-alder 2027-01-15 2 1
+    inntrace-harness call diagnostics
+    inntrace-harness call dataset_list '{"dataset":"competitors"}'
+
+Authentication uses a bearer token.  Supply --token, --token-file,
+INNTRACE_MCP_TOKEN, or INNTRACE_MCP_TOKEN_FILE.  Without an explicit path the
+harness checks /var/lib/inntrace/mcp.token and /etc/inntrace/mcp.token.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+import sys
+from typing import Any
+
+import httpx
+
+# bin/mcp.py is the InnTRACE entry point and would otherwise shadow the
+# installed MCP SDK when this script is run from bin/.
+_HERE = Path(__file__).resolve().parent
+sys.path[:] = [entry for entry in sys.path if Path(entry or ".").resolve() != _HERE]
+
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+DEFAULT_URL = "http://127.0.0.1:8765/mcp"
+DEFAULT_TOKEN_FILES = (
+    Path("/var/lib/inntrace/mcp.token"),
+    Path("/etc/inntrace/mcp.token"),
+)
+
+
+def read_token(args) -> str:
+    token = args.token or os.environ.get("INNTRACE_MCP_TOKEN")
+    if token:
+        return token.strip()
+    path = args.token_file or os.environ.get("INNTRACE_MCP_TOKEN_FILE")
+    candidates = [Path(path)] if path else list(DEFAULT_TOKEN_FILES)
+    for candidate in candidates:
+        try:
+            token = candidate.read_text(encoding="ascii").strip()
+        except OSError:
+            continue
+        if token:
+            return token
+    raise SystemExit(
+        "No MCP bearer token. Use --token, --token-file, INNTRACE_MCP_TOKEN, "
+        "or INNTRACE_MCP_TOKEN_FILE."
+    )
+
+
+def json_argument(value: str | None) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if value.startswith("@"):
+        value = Path(value[1:]).read_text(encoding="utf-8")
+    try:
+        result = json.loads(value)
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"Arguments are not valid JSON: {error}") from None
+    if not isinstance(result, dict):
+        raise SystemExit("Tool arguments must be a JSON object")
+    return result
+
+
+def serialise(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, list):
+        return [serialise(item) for item in value]
+    if isinstance(value, tuple):
+        return [serialise(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): serialise(item) for key, item in value.items()}
+    dump = getattr(value, "model_dump", None)
+    if dump is not None:
+        try:
+            return serialise(dump(mode="json", exclude_none=True))
+        except TypeError:
+            return serialise(dump())
+    return str(value)
+
+
+def result_payload(result) -> dict[str, Any]:
+    payload: dict[str, Any] = {"isError": bool(result.isError)}
+    if result.structuredContent is not None:
+        payload["structuredContent"] = serialise(result.structuredContent)
+    if result.content:
+        payload["content"] = serialise(result.content)
+    return payload
+
+
+def print_json(value: Any) -> None:
+    print(json.dumps(serialise(value), ensure_ascii=False, indent=2))
+
+
+async def execute(args) -> int:
+    token = read_token(args)
+    headers = {"Authorization": f"Bearer {token}"}
+    verify: bool | str = args.ca_file or True
+    if args.insecure:
+        verify = False
+    timeout = httpx.Timeout(args.timeout, connect=min(args.timeout, 10.0))
+
+    async with httpx.AsyncClient(headers=headers, verify=verify, timeout=timeout) as client:
+        async with streamable_http_client(args.url, http_client=client) as (read, write, _):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+
+                if args.command == "tools":
+                    tools = await session.list_tools()
+                    print_json([
+                        {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "inputSchema": serialise(tool.inputSchema),
+                        }
+                        for tool in tools.tools
+                    ])
+                    return 0
+
+                if args.command == "report":
+                    result = await session.call_tool(
+                        "report",
+                        arguments={"command": args.report_command, "arguments": args.arguments},
+                    )
+                    payload = result_payload(result)
+                    if result.isError:
+                        print_json(payload)
+                        return 1
+                    data = payload.get("structuredContent", {})
+                    print_json(data.get("data", data) if isinstance(data, dict) else data)
+                    return 0
+
+                result = await session.call_tool(args.tool, arguments=json_argument(args.arguments))
+                payload = result_payload(result)
+                print_json(payload)
+                return 1 if result.isError else 0
+
+
+def common_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+
+    def default(value):
+        return argparse.SUPPRESS if suppress_defaults else value
+
+    common.add_argument(
+        "--url",
+        default=default(os.environ.get("INNTRACE_MCP_URL", DEFAULT_URL)),
+        help=f"MCP Streamable HTTP endpoint (default: {DEFAULT_URL})",
+    )
+    common.add_argument("--token", default=default(None),
+                        help="bearer token (prefer a file or environment variable)")
+    common.add_argument("--token-file", default=default(None), help="file containing the bearer token")
+    common.add_argument("--ca-file", default=default(None), help="CA bundle for an HTTPS endpoint")
+    common.add_argument("--insecure", action="store_true", default=default(False),
+                        help="disable TLS certificate verification")
+    common.add_argument("--timeout", type=float, default=default(120.0), help="request timeout in seconds")
+    return common
+
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(
+        description="Query an InnTRACE MCP endpoint.",
+        parents=[common_parser()],
+    )
+    # Options are accepted before or after the subcommand.  The subparsers use
+    # SUPPRESS so a value parsed by the top-level parser is not reset to the
+    # subparser's default.
+    sub = top.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("tools", parents=[common_parser(suppress_defaults=True)],
+                   help="list available MCP tools")
+
+    report = sub.add_parser("report", parents=[common_parser(suppress_defaults=True)],
+                            help="run a read-only InnTRACE report")
+    report.add_argument("report_command", help="report command, such as status or observations")
+    report.add_argument("arguments", nargs="*", help="arguments in Ruby CLI order")
+
+    call = sub.add_parser("call", parents=[common_parser(suppress_defaults=True)],
+                          help="call any MCP tool with a JSON object")
+    call.add_argument("tool", help="tool name")
+    call.add_argument("arguments", nargs="?", help="JSON object, or @FILE")
+
+    return top
+
+
+def main() -> int:
+    args = parser().parse_args()
+    try:
+        return asyncio.run(execute(args))
+    except KeyboardInterrupt:
+        return 130
+    except httpx.HTTPError as error:
+        raise SystemExit(f"MCP request failed: {error}") from None
+    except BaseExceptionGroup as group:
+        messages = "; ".join(str(item) for item in group.exceptions)
+        raise SystemExit(f"MCP request failed: {messages}") from None
+    except Exception as error:
+        # The MCP client surfaces protocol failures as ordinary exceptions;
+        # keep the harness useful without dumping a traceback for every typo.
+        raise SystemExit(f"{type(error).__name__}: {error}") from None
+
+
+if __name__ == "__main__":
+    sys.exit(main())
