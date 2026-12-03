@@ -6,6 +6,45 @@ Run `ruby inntrace.rb init` in the project root to create [`InnTRACE.toml`](../I
 
 Put `survey = "trace.json"` in `[paths]` to enable [multi-provider JSON](../trace.example.json). You can also set `contracts = "contracts.json"` to load a separate JSON object of named contract definitions, in the same format as the survey's `"contracts"` object. Names must be unique across both files. Use `ruby inntrace.rb validate` to validate both together. The example TOML defaults to the offline demo; to use a flat listing map, set `[paths] properties` instead. Paths in TOML are relative to the TOML file. With TOML, default SQLite files live alongside it; use `[paths] database` and `competitor_database` to select other files.
 
+## Local build and install
+
+The remote installer below is the supported deployment path. For a local or development install, use CMake directly or the `install.sh` wrapper. The install prefix defaults to `$HOME/.local`; the generated `bin/inntrace` launcher contains the absolute application path, so re-run the installer after moving the prefix.
+
+```sh
+./install.sh                         # application, TeX82, third_party/browser source
+./install.sh --prefix /opt/inntrace  # choose the prefix
+./install.sh --no-browser            # omit third_party/browser
+./install.sh --build-browser         # build Lightpanda before installing it
+./install.sh --fuzzers               # also build the libFuzzer harnesses
+./install.sh --venv                  # create share/inntrace/.venv and install the MCP SDK
+```
+
+The equivalent CMake invocations are:
+
+```sh
+cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build build --parallel
+cmake --install build
+```
+
+CMake options are `INNTRACE_BUILD_TEX82`, `INNTRACE_BUILD_FUZZERS`, `INNTRACE_INSTALL_APPLICATION`, and `INNTRACE_INSTALL_BROWSER`. `INNTRACE_INSTALL_BROWSER` defaults to `ON`; pass `-DINNTRACE_INSTALL_BROWSER=OFF` to omit the competitor browser. The installer copies the Lightpanda source tree and installs the `zig-out` output directory if it has already been built. Building Lightpanda itself needs Zig, Rust, `make`, `curl`, and network access for the V8 archive; `./install.sh --build-browser` performs that build, otherwise build it later in `<prefix>/share/inntrace/third_party/browser` or point `--lightpanda` at a compatible binary.
+
+The install tree is:
+
+| Path | Contents |
+| --- | --- |
+| `<prefix>/bin/inntrace` | Launcher for the installed Ruby CLI |
+| `<prefix>/share/inntrace` | `inntrace.rb`, `lib/`, `sql/`, `docs/`, `bin/`, `test/`, `fuzz/`, and the examples |
+| `<prefix>/share/inntrace/bin/tex82` | Bundled TeX82 report engine, unless `--no-tex82` |
+| `<prefix>/share/inntrace/third_party/browser` | Lightpanda source and, if built, `zig-out/bin/lightpanda` |
+
+On Windows, `Install.ps1` installs the source tree and native helpers into `%LOCALAPPDATA%\InnTRACE` by default. It accepts `-NoBrowser`, `-BuildBrowser`, `-Fuzzers`, `-NoApp`, `-NoTex82`, and `-Venv`. Building Lightpanda and the libFuzzer harnesses is supported under Linux or WSL, not native Windows; the collector itself also requires Linux (`/dev/shm`, `fork`, and `prctl`).
+
+```powershell
+.\Install.ps1 -Prefix C:\InnTRACE
+.\Install.ps1 -NoBrowser -NoTex82
+```
+
 ## Install
 
 The target needs Linux with `/dev/shm` mounted as tmpfs, GNU userland tools, Ruby 3.1+, SQLite 3.38+ with JSON support, Python 3.11+ with `venv` and `pip`, a C compiler and libc development headers, and `sudo`/`visudo`. The installer downloads the MCP SDK from the target's configured Python package index. If the target Ruby is missing libraries such as `bigdecimal`, the installer uses RubyGems to install them into the release. Gems with native extensions need `make` and Ruby development headers. Use a remote root account or an account with noninteractive `sudo` access to run the installer. Systemd is the default; SysV requires the dpkg `start-stop-daemon` and `update-rc.d` or `chkconfig`.

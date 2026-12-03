@@ -3,13 +3,14 @@
 InnTRACE continuously surveys competing accommodation properties. It records whole-stay prices and availability for each arrival, adult count, and stay length without replacing older observations. A Ruby coordinator and eight Ruby ingestion workers collect quotes; SQLite is the durable queue, history, and operational ledger. Statistical reports are optional and do not drive ingestion.
 
 ```sh
+./install.sh                           # local build and install under ~/.local
 ruby inntrace.rb help                   # grouped command reference
 ruby inntrace.rb help reports query     # arguments and behavior for one command
 ruby inntrace.rb init                   # create InnTRACE.toml from the example
 bin/deploy.sh --systemd operator@server # install the collectors and MCP control panel
 ```
 
-See [deployment and MCP](docs/deployment.md) for SSH or Telnet, SysV init, reverse proxies, dataset maintenance, and TeX82 reports. To build the browser and run the authenticated MCP harness in a container, see [Docker](docs/docker.md).
+See [deployment and MCP](docs/deployment.md) for local CMake and `install.sh` options, SSH or Telnet deployment, SysV init, reverse proxies, dataset maintenance, and TeX82 reports. To build the browser and run the authenticated MCP harness in a container, see [Docker](docs/docker.md).
 
 ## Run the offline survey
 

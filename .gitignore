@@ -12,3 +12,10 @@ bin/tex82
 fuzz/bin/
 fuzz/corpus/
 fuzz/artifacts/
+
+# CMake build trees
+build/
+build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake

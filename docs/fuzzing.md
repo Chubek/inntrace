@@ -78,6 +78,17 @@ find the include paths and `LIBRUBYARG_SHARED`.
 ./fuzz/build.sh
 ```
 
+CMake can build the same harnesses into `build/fuzz/bin`:
+
+```sh
+cmake -S . -B build -DCMAKE_C_COMPILER=clang -DINNTRACE_BUILD_FUZZERS=ON
+cmake --build build --parallel
+```
+
+`./install.sh --fuzzers` does this and reports the build directory. CMake
+installs the application and the browser source, but not the fuzzer binaries;
+they are development tools that keep pointing at the source `fuzz/targets.rb`.
+
 Set `CC` to choose another compiler. The default is `-fsanitize=fuzzer` plus
 the Ruby coverage bridge. `-fsanitize=fuzzer,address` is not useful with a
 distribution Ruby: Ruby must itself be built with AddressSanitizer before an

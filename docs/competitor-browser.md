@@ -24,6 +24,8 @@ systemd-run --user --unit=inntrace-lightpanda --property=Restart=on-failure \
 
 The launcher uses Linux Bubblewrap with private filesystem and process namespaces, ephemeral storage, a read-only Lightpanda binary, and no inherited environment. Lightpanda exposes its native MCP tools on `127.0.0.1:18893`, obeys `robots.txt`, and blocks requests to private/internal networks in live mode. Use a trusted host account: the loopback MCP endpoint has no authentication. Set `INNTRACE_BROWSER_PORT` on both services to use a different port.
 
+The local CMake and `install.sh` installers copy this submodule to `<prefix>/share/inntrace/third_party/browser` and install `zig-out` when it has already been built. Pass `--no-browser` to omit it, or `--build-browser` to run the build before installing. `Install.ps1` installs the source tree but does not build Lightpanda on native Windows.
+
 Use the live collector only if your agreement authorizes competitive collection and historical retention. Set the daily cap to your permitted number of **top-level page navigations** (a navigation can also load subresources).
 
 ```sh
