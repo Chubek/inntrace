@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "demo-alder": {"demo": "1001"},
+    "demo-birch": {"demo": "1002"}
+  },
+  "profiles": [
+    {
+      "id": "nl/EUR",
+      "currency": "EUR",
+      "providers": ["demo"],
+      "guests": [1, 2, 3, 4, 5, 6, 7, 8],
+      "nights": [1, 2, 3, 4, 5, 6, 7],
+      "near_days": 14,
+      "near_refresh_hours": 24,
+      "refresh_hours": 168,
+      "refresh_percent": 25
+    }
+  ],
+  "contracts": {
+    "offline-demo": {
+      "provider": "demo",
+      "policy": {"daily_requests": 1000, "monthly_requests": 31000}
+    }
+  },
+  "providers": {
+    "demo": {"contract": "offline-demo", "concurrency": 8, "spacing_seconds": 0}
+  }
+}

@@ -72,7 +72,10 @@ class CompetitorSurvey
     data = JSON.parse(File.read(file))
     raise 'competitors.json must map stable property keys to hotel URLs' unless data.is_a?(Hash)
     targets = data.flat_map do |key, urls|
-      raise 'Invalid competitor property key' unless key.match?(/\A[[:alnum:]][[:alnum:]_.-]{0,127}\z/)
+      unless key.is_a?(String) && key.valid_encoding? &&
+             key.match?(/\A[[:alnum:]][[:alnum:]_.-]{0,127}\z/)
+        raise 'Invalid competitor property key'
+      end
       urls = Array(urls)
       raise "Supply a hotel URL for #{key}" if urls.empty?
       rows = urls.map { |url| target(key, url) }
@@ -84,6 +87,8 @@ class CompetitorSurvey
       raise 'Use one property key for all scenarios of the same hotel'
     end
     targets
+  rescue JSON::ParserError, EncodingError
+    raise 'Invalid competitor configuration JSON'
   end
 
   def resume
@@ -135,9 +140,10 @@ class CompetitorSurvey
   end
 
   def listing_uri(url)
-    return unless url.is_a?(String) && url.bytesize <= 4096
+    return unless url.is_a?(String) && url.valid_encoding? && url.bytesize <= 4096
     uri = URI.parse(url)
-    return unless uri.is_a?(URI::HTTP) && !uri.userinfo && uri.path.start_with?('/hotel/')
+    return unless uri.is_a?(URI::HTTP) && uri.host && !uri.userinfo &&
+                  uri.path.is_a?(String) && uri.path.start_with?('/hotel/')
     if live?
       return unless uri.scheme == 'https' && BOOKING_HOSTS.include?(uri.host) && uri.port == 443
       return unless uri.path.match?(%r{\A/hotel/[a-z]{2}/[^/]+\.html\z})
@@ -155,15 +161,20 @@ class CompetitorSurvey
     raise "Invalid hotel URL for #{key}" unless uri
     params = URI.decode_www_form(uri.query.to_s).select { |name, _| SCENARIO_PARAMS.include?(name) }
     values = params.to_h
+    invalid = values.any? { |_name, value| !value.valid_encoding? }
     adults = values['group_adults']
-    guests = adults.to_i if adults&.match?(/\A[1-9]\d?\z/)
+    guests = adults.to_i if adults&.valid_encoding? && adults.match?(/\A[1-9]\d?\z/)
     checkin, checkout = values.values_at('checkin', 'checkout')
-    invalid = values.size != params.size || (adults && !guests&.between?(1, 50)) ||
+    invalid ||= values.size != params.size || (adults && !guests&.between?(1, 50)) ||
               ![nil, '0'].include?(values['group_children']) || ![nil, '1'].include?(values['no_rooms']) ||
-              (values['selected_currency'] && !values['selected_currency'].match?(/\A[A-Z]{3}\z/)) ||
-              (values['lang'] && !values['lang'].match?(/\A[a-z]{2}(?:-[a-z]{2})?\z/))
+              (values['selected_currency'] && (!values['selected_currency'].valid_encoding? ||
+                !values['selected_currency'].match?(/\A[A-Z]{3}\z/))) ||
+              (values['lang'] && (!values['lang'].valid_encoding? ||
+                !values['lang'].match?(/\A[a-z]{2}(?:-[a-z]{2})?\z/)))
     if checkin || checkout
-      first, last = [checkin, checkout].map { |date| Date.iso8601(date) if date&.match?(/\A\d{4}-\d\d-\d\d\z/) }
+      first, last = [checkin, checkout].map do |date|
+        Date.iso8601(date) if date&.valid_encoding? && date.match?(/\A\d{4}-\d\d-\d\d\z/)
+      end
       invalid ||= !first || !last || !(last - first).between?(1, 90)
     end
     raise "Invalid stay parameters for #{key}" if invalid

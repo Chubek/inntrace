@@ -231,7 +231,7 @@ class TraceEngine
 
   def take(worker, channel)
     worker.mailbox.take(channel)
-  rescue JSON::ParserError, RuntimeError
+  rescue JSON::ParserError, EncodingError, RuntimeError
     worker.failure = 'protocol'
     nil
   end

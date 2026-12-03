@@ -5,8 +5,10 @@ require_relative 'provider'
 class TraceContract
   def self.resolve(definitions, providers, workers:)
     raise 'Contracts must be an object' unless definitions.is_a?(Hash)
+    raise 'Providers must be an object' unless providers.is_a?(Hash)
     contracts = definitions.to_h do |id, definition|
-      unless id.is_a?(String) && id.match?(/\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\z/)
+      unless id.is_a?(String) && id.valid_encoding? &&
+             id.match?(/\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\z/)
         raise 'Invalid contract ID'
       end
       unless definition.is_a?(Hash) && (definition.keys - %w[provider policy]).empty?
@@ -60,7 +62,7 @@ class TraceContract
     end
     if search
       destination = options['destination']
-      unless destination.is_a?(String) && destination.bytesize.between?(1, 512) &&
+      unless destination.is_a?(String) && destination.valid_encoding? && destination.bytesize.between?(1, 512) &&
              !destination.match?(/[[:cntrl:]]/)
         raise 'booking-search requires a destination: a city, region, district, landmark or airport'
       end

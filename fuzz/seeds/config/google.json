@@ -1,0 +1,5 @@
+{
+  "providers": {"google": {"retention_authorized": true, "daily_requests": 10, "monthly_requests": 100}},
+  "profiles": [{"market": {"country": "nl", "language": "en"}, "providers": ["google"], "guests": [1, 2], "nights": [1, 2]}],
+  "properties": {"alder": {"google": "fixture-property"}}
+}

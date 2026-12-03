@@ -42,13 +42,13 @@ class TraceConfig
     new('properties' => legacy_properties.transform_values { |id| {provider => id} },
         'profiles' => [{'market' => ENV.fetch('INNTRACE_MARKET', 'nl')}],
         'providers' => {provider => policy})
-  rescue JSON::ParserError
+  rescue JSON::ParserError, EncodingError
     raise 'Invalid survey configuration JSON'
   end
 
   def initialize(data)
     raise 'Survey configuration must be an object' unless data.is_a?(Hash)
-    provider_options = data.fetch('providers')
+    provider_options = data['providers']
     raise 'Providers must be an object' unless provider_options.is_a?(Hash)
     effective = TraceContract.resolve(data.fetch('contracts', {}), provider_options, workers: WORKERS)
     @explicit_caps = effective.filter_map do |name, options|
@@ -83,7 +83,7 @@ class TraceConfig
       }
     end
     raise 'Configure distinct survey profiles' if profiles.empty? || profiles.map { |p| p['id'] }.uniq.size != profiles.size
-    @properties = data.fetch('properties')
+    @properties = data['properties']
     raise 'Properties must be an object' unless properties.is_a?(Hash)
     assigned = {}
     properties.each do |key, listings|
@@ -127,13 +127,14 @@ class TraceConfig
       raise 'Unknown market field' unless (value.keys - %w[country language]).empty?
       country = value.fetch('country', 'nl')
       language = value['language']
-      if value.key?('language') && !(language.is_a?(String) && language.match?(/\A[a-z]{2}(-[a-z]{2})?\z/))
+      if value.key?('language') && !(language.is_a?(String) && language.valid_encoding? &&
+                                   language.match?(/\A[a-z]{2}(-[a-z]{2})?\z/))
         raise 'Market language must be a lowercase code such as en or zh-cn'
       end
     else
       country = value
     end
-    unless country.is_a?(String) && country.match?(/\A[a-z]{2}\z/)
+    unless country.is_a?(String) && country.valid_encoding? && country.match?(/\A[a-z]{2}\z/)
       raise 'Market country must be a lowercase two-letter code'
     end
     [country, language]
@@ -141,7 +142,8 @@ class TraceConfig
 
   def key!(value)
     raise 'IDs must be nonempty strings of at most 512 bytes' unless
-      value.is_a?(String) && value.bytesize.between?(1, 512) && !value.match?(/[[:cntrl:]]/)
+      value.is_a?(String) && value.valid_encoding? && value.bytesize.between?(1, 512) &&
+      !value.match?(/[[:cntrl:]]/)
   end
 
   def number(options, key, default, range)

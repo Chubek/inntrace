@@ -92,4 +92,11 @@ The coordinator forks eight worker slots. Each process incarnation has a UUID an
 
 SQLite timestamps are Unix seconds except fields suffixed `_ms`. Message files are JSON, at most 1 MiB, published under the corresponding `flock` via a private staging file and atomic rename. The owning consumer reads and unlinks the file while locked. Job and result slots cannot overwrite an unread message. Per-provider start and hold files carry only timing data. Mailbox directories and files are 0700 and 0600 respectively. Credentials, request URLs, upstream response bodies, and exception text are not in IPC or persisted operational diagnostics.
 
+A message that is empty, oversized, not valid JSON, or not valid in the
+encoding expected by `JSON.parse` is discarded and classified as a protocol
+failure. The coordinator marks the worker failed and restarts it with bounded
+backoff; it does not pass the malformed value to SQLite and does not terminate
+the run. A persistent protocol failure points to a corrupted mailbox or a
+writer that is not this version of the engine, not to provider data.
+
 Claim, attempt creation, quota reservation, and attachment of the job lease commit together. Results are accepted only for the matching live request, worker, lease token, and job set; observations and the next schedule commit together. A lost or unresponsive worker is terminated and reaped before its jobs are released; restarts use bounded backoff. Workers inherit coordinator ownership locks and install a Linux parent-death signal so they cannot continue an old run while a replacement claims its jobs. A restart marks abandoned attempts and reschedules them without touching committed quotes. On SIGINT/SIGTERM the coordinator stops claiming, drains for up to 15 seconds, reaps children, and removes its execution directory. After abrupt death, the next run removes unlocked orphan execution directories. The database lease ledger, not the mailboxes, is the source of truth.

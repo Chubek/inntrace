@@ -1,4 +1,5 @@
 require_relative '../inntrace'
+require_relative '../lib/competitor_survey'
 
 def assert(condition, message)
   raise message unless condition
@@ -99,6 +100,7 @@ expect_error(TraceProvider::InvalidResponse) { booking.observations('stay', batc
 booking_fixture.delete('metadata')
 booking_fixture['data'][0]['recommendation']['products'][0]['number_of_adults'] = 1
 expect_error(TraceProvider::InvalidResponse) { booking.observations('stay', batch, Time.now.to_i) }
+booking_fixture['data'][0]['recommendation']['products'][0]['number_of_adults'] = 2
 
 ENV['SERPAPI_KEY'] = 'secret-fixture'
 expect_error(RuntimeError) { config(providers: {'google' => {}}).validate_live! }
@@ -203,6 +205,30 @@ assert(localized_search.profiles.first.values_at('id', 'market_language') == ['n
 expect_error(RuntimeError) { config(providers: {'booking-search' => bar, 'demo' => {}},
   profiles: [{'market' => {'language' => 'en'}}]) }
 
+# Malformed configuration documents must fail as configuration errors, not as
+# KeyError or an encoding exception raised by a later String operation.
+expect_error(RuntimeError) { TraceConfig.new('properties' => {}) }
+expect_error(RuntimeError) { TraceConfig.new('providers' => {'demo' => {}}, 'profiles' => [{}]) }
+expect_error(RuntimeError) do
+  TraceConfig.new(JSON.parse("{\"providers\":{\"demo\":{}},\"profiles\":[{}]," \
+    "\"properties\":{\"alder\":{\"demo\":\"\xFF\"}}}".b))
+end
+expect_error(RuntimeError) do
+  TraceConfig.new(JSON.parse("{\"providers\":{\"demo\":{}},\"profiles\":[{\"market\":\"\xFF\"}]," \
+    "\"properties\":{\"alder\":{\"demo\":\"1\"}}}".b))
+end
+Dir.mktmpdir do |dir|
+  file = File.join(dir, 'invalid.json')
+  File.binwrite(file, "{\"providers\":".b + "\xFF".b + '}')
+  previous = ENV['INNTRACE_CONFIG']
+  ENV['INNTRACE_CONFIG'] = file
+  begin
+    expect_error(RuntimeError) { TraceConfig.load(ROOT) }
+  ensure
+    previous ? ENV['INNTRACE_CONFIG'] = previous : ENV.delete('INNTRACE_CONFIG')
+  end
+end
+
 search = TraceProvider.new('booking-search', 'nl', 'EUR',
   {'destination' => 'Amsterdam', 'search_limit' => 25, 'allow_cache' => false})
 search_data = fixture('serpapi_booking')
@@ -249,6 +275,28 @@ assert(localized_search_adapter.observations('stay', search_jobs, requested_at).
   'Localized Booking.com search was rejected')
 localized_search_data['search_parameters']['hl'] = 'en-us'
 expect_error(TraceProvider::InvalidResponse) { localized_search_adapter.observations('stay', search_jobs, requested_at) }
+
+# Untrusted timestamps and nested price objects must be rejected as invalid
+# responses. They must not leak ArgumentError, NoMethodError or KeyError.
+search_data['search_metadata']['created_at'] = "\xFF".b.force_encoding('UTF-8')
+expect_error(TraceProvider::InvalidResponse) { search.observations('stay', search_jobs, requested_at) }
+search_data['search_metadata']['created_at'] = '2026-13-45 99:99:99 UTC'
+expect_error(TraceProvider::InvalidResponse) { search.observations('stay', search_jobs, requested_at) }
+search_data['search_metadata']['created_at'] = '2026-03-01 10:00:00 UTC'
+original_price = booking_fixture['data'][0]['recommendation']['price']
+booking_fixture['data'][0]['recommendation']['price'] = 5
+expect_error(TraceProvider::InvalidResponse) { booking.observations('stay', batch, requested_at) }
+booking_fixture['data'][0]['recommendation']['price'] = original_price
+
+Dir.mktmpdir do |dir|
+  file = File.join(dir, 'competitors.json')
+  File.binwrite(file, "{\"alder\":\"https://www.booking.com/hotel/nl/your-competitor.html\"".b + "\xFF".b + '}')
+  expect_error(RuntimeError) { CompetitorSurvey.new(nil, 'fixture').load_targets(file) }
+  File.binwrite(file, "{\"\xFF\":\"https://www.booking.com/hotel/nl/your-competitor.html\"}".b)
+  expect_error(RuntimeError) { CompetitorSurvey.new(nil, 'fixture').load_targets(file) }
+  File.write(file, JSON.generate('alder' => 'https:o/www.booking.com/hotel/nl/your-competitor.html'))
+  expect_error(RuntimeError) { CompetitorSurvey.new(nil, 'fixture').load_targets(file) }
+end
 
 Dir.mktmpdir do |dir|
   path = File.join(dir, 'migration.sqlite3')
@@ -504,6 +552,14 @@ TraceMailbox.open do |path, _|
   expect_error(RuntimeError) { mailbox.publish('job', 'job', 'test-worker') }
   assert(mailbox.take('job').values_at('version', 'type', 'worker_id', 'request_id') == [1, 'job', 'test-worker', 'req'] &&
     mailbox.take('job').nil?, 'mailbox lost an unread message or consumed a message twice')
+  File.binwrite(File.join(mailbox.path, 'result.json'), "{\"type\":".b + "\xFF".b + '}')
+  expect_error(RuntimeError) { mailbox.take('result') }
+  File.binwrite(File.join(mailbox.path, 'result.json'), '')
+  expect_error(RuntimeError) { mailbox.take('result') }
+  File.binwrite(File.join(mailbox.path, 'result.json'), "{\"type\":".b + "\xFF".b + '}')
+  worker = Struct.new(:mailbox, :failure).new(mailbox, nil)
+  assert(TraceEngine.allocate.send(:take, worker, 'result').nil? && worker.failure == 'protocol',
+    'coordinator did not classify a malformed IPC message as a protocol failure')
   starts = 2.times.map do |slot|
     output = File.join(path, "test-start-#{slot}")
     pid = fork do

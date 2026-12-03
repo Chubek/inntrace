@@ -7,3 +7,8 @@ agent-state/
 __pycache__/
 .venv/
 bin/tex82
+
+# Fuzz build products and generated corpora
+fuzz/bin/
+fuzz/corpus/
+fuzz/artifacts/

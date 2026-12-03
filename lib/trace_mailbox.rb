@@ -81,10 +81,14 @@ class TraceMailbox
     return unless File.exist?(File.join(path, "#{channel}.json"))
     locked(channel, nonblocking: true) do |target|
       next unless File.exist?(target)
-      body = File.open(target, File::RDONLY | File::NOFOLLOW) { |io| io.read(MAX_BYTES + 1) }
+      body = File.open(target, File::RDONLY | File::NOFOLLOW) { |io| io.read(MAX_BYTES + 1) }.to_s
       File.unlink(target)
-      raise 'Oversized IPC message' if body.to_s.bytesize > MAX_BYTES
-      JSON.parse(body)
+      raise 'Oversized IPC message' if body.bytesize > MAX_BYTES
+      begin
+        JSON.parse(body)
+      rescue JSON::ParserError, EncodingError
+        raise 'Invalid IPC message'
+      end
     end
   end
 

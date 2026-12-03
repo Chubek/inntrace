@@ -26,19 +26,27 @@ class TraceProvider < Provider
   # Omitted IDs are incomplete and will be retried; they do not imply unavailability.
   def observations(kind, jobs, reserved_at)
     validate_batch(kind, jobs)
-    case name
-    when 'demo'
-      result = fetch(jobs)
-      jobs.map do |job|
-        quote(job, amount: result.fetch(job['listing']), tax: 'unknown',
-          source: PROVENANCE.fetch(name).first, cache: 'synthetic', minor: true)
+    begin
+      case name
+      when 'demo'
+        result = fetch(jobs)
+        jobs.map do |job|
+          quote(job, amount: result.fetch(job['listing']), tax: 'unknown',
+            source: PROVENANCE.fetch(name).first, cache: 'synthetic', minor: true)
+        end
+      when 'booking', 'booking-sandbox'
+        booking_availability(jobs)
+      when 'booking-search'
+        booking_search(jobs, reserved_at)
+      when 'google'
+        google_observations(kind, jobs, reserved_at)
       end
-    when 'booking', 'booking-sandbox'
-      booking_availability(jobs)
-    when 'booking-search'
-      booking_search(jobs, reserved_at)
-    when 'google'
-      google_observations(kind, jobs, reserved_at)
+    rescue InvalidResponse, Deferred
+      raise
+    rescue ArgumentError, KeyError, TypeError, NoMethodError
+      # Upstream JSON is untrusted. A field of the wrong shape is an invalid
+      # response, not a programming error in this adapter.
+      raise InvalidResponse
     end
   end
 
@@ -247,9 +255,13 @@ class TraceProvider < Provider
     upstream = nil
     if metadata.key?('created_at')
       created = metadata['created_at']
-      raise InvalidResponse unless created.is_a?(String) &&
+      raise InvalidResponse unless created.is_a?(String) && created.valid_encoding? &&
         created.match?(/\A\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?(?: UTC|Z|[+-]\d\d:\d\d)\z/)
-      upstream = Time.parse(created).to_i
+      begin
+        upstream = Time.parse(created).to_i
+      rescue ArgumentError
+        raise InvalidResponse
+      end
       raise InvalidResponse unless upstream.between?(0, Time.now.to_i + 60)
     end
     cache = if upstream && upstream < reserved_at

@@ -1,0 +1,32 @@
+c{
+  "search_metadata": {
+    "id": "65d000000000000000000000",
+    "status": "Success",
+    "created_at": "2026-03-01 10:00:00 UTC"
+  },
+  "search_parameters": {
+    "engine": "google_hotels_price_calendar",
+    "property_token": "fixture-property",
+    "start_date": "2026-03-07",
+    "end_date": "2026-03-09",
+    "adults": 2,
+    "gl": "nl",
+    "currency": "EUR"
+  },
+  "prices": [
+    {
+      "date": "2026-03-07",
+      "display_price": "€106",
+      "extracted_display_price": 106,
+      "after_taxes_fees": "€121",
+      "extracted_after_taxes_fees": 121,
+      "currency": "EUR"
+    },
+    {
+      "date": "2026-03-09",
+      "display_price": "€117",
+      "extracted_display_price": 117,
+      "currency": "EUR"
+    }
+  ]
+}

@@ -90,3 +90,5 @@ python3 -m venv .venv
 ```
 
 `--http` enables authenticated loopback HTTP in standalone mode; supply `[mcp] token_file` or `INNTRACE_MCP_TOKEN`. See `python3 bin/mcp.py --help` for local options. Run `test/mcp_check.py` with the same virtual environment to test the MCP protocol, dataset validation, and report delivery offline.
+
+For parser-level changes, run `ruby test/all.rb` from the project root and, when changing configuration or provider parsing, the libFuzzer targets described in [fuzzing the parsers](fuzzing.md). Both suites are independent of a deployed service and do not consume provider quota.
