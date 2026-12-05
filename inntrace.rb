@@ -97,12 +97,41 @@ def run(args)
     return
   end
   unless %w[providers tripadvisor].include?(command)
-    path = ENV.fetch('INNTRACE_TOML', File.join(ROOT, 'InnTRACE.toml'))
-    if ENV.key?('INNTRACE_TOML') || File.exist?(path)
-      json, error, result = Open3.capture3('python3', File.join(ROOT, 'lib/inntrace_config.py'), path)
-      raise error.strip unless result.success?
-      ENV.update(JSON.parse(json))
+    begin
+      path = ENV.fetch('INNTRACE_TOML', File.join(ROOT, 'InnTRACE.toml'))
+      if ENV.key?('INNTRACE_TOML') || File.exist?(path)
+        json, error, result = Open3.capture3('python3', File.join(ROOT, 'lib/inntrace_config.py'), path)
+        raise error.strip unless result.success?
+        ENV.update(JSON.parse(json))
+      end
+    rescue StandardError => e
+      # The GUI is useful even when optional TOML defaults are broken; launch
+      # it with the environment defaults instead. Every other command keeps
+      # the original hard-failure behaviour.
+      raise unless command == 'gui'
+      detail = e.message.to_s.lines.first.to_s.strip
+      detail = detail.byteslice(0, 300).to_s
+      detail = e.class.to_s if detail.empty?
+      warn "InnTRACE GUI: #{detail}"
     end
+  end
+  if command == 'gui'
+    require_relative 'lib/gui'
+    begin
+      options = InnTRACE::GUI.parse_arguments(args, root: ROOT)
+    rescue ArgumentError => e
+      abort e.message
+    end
+    begin
+      InnTRACE::GUI.launch(options)
+    rescue InnTRACE::GUI::DependencyError => e
+      warn "InnTRACE GUI unavailable: #{e.message}"
+      exit 1
+    rescue InnTRACE::GUI::Error => e
+      warn "InnTRACE GUI error: #{e.message}"
+      exit 1
+    end
+    return
   end
   if command == 'competitors-agent'
     require_relative 'lib/agent_worker'

@@ -48,7 +48,7 @@ port = 8765                      # Streamable HTTP endpoint: http://127.0.0.1:87
 # report_provider = "demo"
 # report_profile = "nl/EUR"
 # tex_engine = "/opt/inntrace/current/bin/tex82"
-# tex_fonts = "/path/to/fonts"   # Directory containing cmtt10.tfm; otherwise use kpsewhich
+# tex_fonts = "/path/to/fonts"   # Override the bundled bin/data cmtt10.tfm
 
 [proxy]
 # kind = "caddy"                # nginx, caddy, apache2 or cloudflared

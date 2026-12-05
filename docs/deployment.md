@@ -17,6 +17,7 @@ The remote installer below is the supported deployment path. For a local or deve
 ./install.sh --build-browser         # build Lightpanda before installing it
 ./install.sh --fuzzers               # also build the libFuzzer harnesses
 ./install.sh --venv                  # create share/inntrace/.venv and install the MCP SDK
+./install.sh --gui                   # optional native desktop GUI gems (LibUI)
 ```
 
 The equivalent CMake invocations are:
@@ -27,7 +28,7 @@ cmake --build build --parallel
 cmake --install build
 ```
 
-CMake options are `INNTRACE_BUILD_TEX82`, `INNTRACE_BUILD_FUZZERS`, `INNTRACE_INSTALL_APPLICATION`, and `INNTRACE_INSTALL_BROWSER`. `INNTRACE_INSTALL_BROWSER` defaults to `ON`; pass `-DINNTRACE_INSTALL_BROWSER=OFF` to omit the competitor browser. The installer copies the Lightpanda source tree and installs the `zig-out` output directory if it has already been built. Building Lightpanda itself needs Zig, Rust, `make`, `curl`, and network access for the V8 archive; `./install.sh --build-browser` performs that build, otherwise build it later in `<prefix>/share/inntrace/third_party/browser` or point `--lightpanda` at a compatible binary.
+CMake options are `INNTRACE_BUILD_TEX82`, `INNTRACE_BUILD_FUZZERS`, `INNTRACE_INSTALL_APPLICATION`, `INNTRACE_INSTALL_BROWSER`, and optional `INNTRACE_INSTALL_GUI` (default `OFF`). GUI gems are installed by `./install.sh --gui` or `Install.ps1 -Gui`; see [GUI installation](gui-install.md). `INNTRACE_INSTALL_BROWSER` defaults to `ON`; pass `-DINNTRACE_INSTALL_BROWSER=OFF` to omit the competitor browser. The installer copies the Lightpanda source tree and installs the `zig-out` output directory if it has already been built. Building Lightpanda itself needs Zig, Rust, `make`, `curl`, and network access for the V8 archive; `./install.sh --build-browser` performs that build, otherwise build it later in `<prefix>/share/inntrace/third_party/browser` or point `--lightpanda` at a compatible binary.
 
 The install tree is:
 
@@ -118,7 +119,7 @@ If Cloudflare rate-limits Quick Tunnel provisioning (`HTTP 429`), the proxy retr
 
 Use a URL (or list of stay URLs) as the competitor value, a provider-to-listing-ID object for a survey property, or a single listing ID string for a legacy property. Legacy editing requires an explicit `[paths] properties` for the demo. Edits are validated before replacing the JSON file. Restart the matching collector via `service_control` to apply the change. Removing a property, including the last competitor, retains stored observations.
 
-For example, `report` and `tex_report` can use `{"command":"history","arguments":["demo-alder","2027-01-15","2","1"]}`. Optional report filters are `[mcp] report_provider` and `report_profile`. TeX82 uses `cmtt10.tfm`; install Computer Modern metrics (for example via TeX Live) so `kpsewhich` can find the file, or set `[mcp] tex_fonts` to the directory containing it. The tool always attaches the TeX source; set `compile_dvi: false` for source only.
+For example, `report` and `tex_report` can use `{"command":"history","arguments":["demo-alder","2027-01-15","2","1"]}`. Optional report filters are `[mcp] report_provider` and `report_profile`. TeX82 uses `cmtt10.tfm` and a plain format; the bundled `bin/data` directory now contains the Computer Modern metrics, `plain.tex`, `hyphen.tex`, and a TeX82-compatible `plain.fmt`, so no host TeX installation is required. `[mcp] tex_fonts` and `INNTRACE_TEX_FONTS` can still override the bundled fonts, and `[mcp] tex_engine` can point at another TeX82 binary. The tool always attaches the TeX source; set `compile_dvi: false` for source only.
 
 For local use without deploying daemons, install the dependencies in a virtual environment and run `bin/mcp.py` as an MCP **stdio** server:
 

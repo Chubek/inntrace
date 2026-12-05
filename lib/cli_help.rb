@@ -8,6 +8,15 @@ module CLIHelp
       'migrate' => ['', 'Create or upgrade the SQLite database in place without planning or collecting.',
                     'Stop the collector and back up the database before upgrading.']
     }],
+    'interface' => ['Desktop and operator interfaces', {
+      'gui' => ['[--db FILE] [--config FILE] [--provider NAME] [--report-provider NAME] ' \
+                '[--report-profile NAME] [--refresh SECONDS] [--no-refresh]',
+                'Open the optional native desktop client (Glimmer DSL for LibUI).',
+                'The window reports through the same read-only CLI JSON commands and does not',
+                'require a database or survey configuration to open. Requires the optional GUI',
+                'gems and a graphical session; see docs/gui-install.md. Press Ctrl-C in the',
+                'terminal or close the window to quit. Closing the GUI never stops a collector.']
+    }],
     'survey' => ['Rate and availability collection', {
       'plan' => ['', 'Reconcile the rolling 365-day UTC survey horizon without contacting providers.',
                  'Initializes or migrates the database. Stop any running collector first.'],

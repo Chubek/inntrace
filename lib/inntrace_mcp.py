@@ -159,7 +159,11 @@ class Panel:
         engine = self.config.path_value("mcp", "tex_engine", ROOT / "bin" / "tex82")
         if not os.access(engine, os.X_OK):
             raise ValueError("Build bin/TeX82.c into bin/tex82 or set mcp.tex_engine")
+        data = ROOT / "bin" / "data"
+        data = data if data.is_dir() else None
         fonts = self.config.path_value("mcp", "tex_fonts")
+        if not fonts and data and (data / "cmtt10.tfm").is_file():
+            fonts = data
         if not fonts and shutil.which("kpsewhich"):
             code, path = run_command(["kpsewhich", "cmtt10.tfm"], check=False)
             if code == 0 and path.strip():
@@ -167,7 +171,20 @@ class Panel:
         if not fonts or not (fonts / "cmtt10.tfm").is_file():
             raise ValueError("Set mcp.tex_fonts to the directory containing cmtt10.tfm")
         (directory / "report.tex").write_text(source, encoding="ascii")
-        env = {"TEXFONTS": str(fonts), "TEXINPUTS": str(directory), "TEXFORMATS": str(directory)}
+        fonts_paths = [str(fonts)]
+        if data:
+            fonts_paths.append(str(data))
+        inputs_paths = [str(directory)]
+        formats_paths = []
+        if data:
+            inputs_paths.append(str(data))
+            formats_paths.append(str(data))
+        formats_paths.append(str(directory))
+        env = {
+            "TEXFONTS": ":".join(dict.fromkeys(fonts_paths)),
+            "TEXINPUTS": ":".join(dict.fromkeys(inputs_paths)),
+            "TEXFORMATS": ":".join(dict.fromkeys(formats_paths)),
+        }
         run_command([str(engine), "report.tex"], environment=env, cwd=directory, timeout=20)
         with (directory / "report.dvi").open("rb") as file:
             data = file.read(MAX_JSON + 1)

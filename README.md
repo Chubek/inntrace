@@ -12,6 +12,28 @@ bin/deploy.sh --systemd operator@server # install the collectors and MCP control
 
 See [deployment and MCP](docs/deployment.md) for local CMake and `install.sh` options, SSH or Telnet deployment, SysV init, reverse proxies, dataset maintenance, and TeX82 reports. To build the browser and run the authenticated MCP harness in a container, see [Docker](docs/docker.md).
 
+## Optional desktop GUI
+
+A native desktop client is available for operators who prefer a window over the
+command line:
+
+```sh
+inntrace gui
+# from a repository checkout:
+ruby inntrace.rb gui
+```
+
+It is built with Ruby and Glimmer DSL for LibUI (not Electron, Qt, or a web
+view) and shows Overview, Rates, History, Properties, Operations, and Settings
+tabs. Reports still come from the same read-only CLI JSON commands, and closing
+the window never stops a collector. The GUI is optional and works only with a
+graphical session; every other command remains usable on headless servers.
+
+See the [GUI guide](docs/gui.md) for usage, architecture, headless and security
+notes, and [GUI installation](docs/gui-install.md) for the optional gems and
+native LibUI setup. Installation is deliberately not required for the
+collector, MCP server, or tests.
+
 ## Run the offline survey
 
 Use Linux with `/dev/shm` mounted as tmpfs, Ruby 3.1+, and the SQLite 3.38+ CLI with JSON support. The `demo` provider needs no network credentials. Install `bigdecimal` if your Ruby distribution packages it separately. The ten included listings and their prices are synthetic.

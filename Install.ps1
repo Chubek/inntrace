@@ -41,6 +41,11 @@
 .PARAMETER Venv
   Create share/inntrace/.venv and install bin/requirements-mcp.txt.
 
+.PARAMETER Gui
+  Install the native Glimmer DSL for LibUI desktop GUI gems from
+  third_party/LibUI (tag v0.1.2). This does not add Electron, Qt, or a web view.
+  The collector service still requires Linux.
+
 .EXAMPLE
   .\Install.ps1 -Prefix C:\InnTRACE
 
@@ -58,6 +63,7 @@ param(
     [switch]$NoTex82,
     [switch]$Tex82,
     [switch]$Venv,
+    [switch]$Gui,
     [switch]$Help
 )
 
@@ -76,6 +82,96 @@ function Resolve-FullPath([string]$Path) {
     return [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $Path))
 }
 
+function Install-GuiDependencies([string]$LibuiDir, [bool]$OnWindows) {
+    $guiOk = $false
+    $guiTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("inntrace-gui-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $guiTmp -Force | Out-Null
+    try {
+        $vendorDir = Join-Path $LibuiDir 'vendor'
+        New-Item -ItemType Directory -Path $vendorDir -Force | Out-Null
+        $expected = if ($OnWindows) { 'libui.dll' } elseif ($IsMacOS) { 'libui.dylib' } else { 'libui.so' }
+
+        if (-not (Test-Path (Join-Path $vendorDir $expected))) {
+            Write-Host 'Provisioning the pinned LibUI 0.1.2 native library'
+            $gemPath = (& ruby -e 'spec = Gem::Specification.find_by_name("libui", "0.1.2"); print spec.full_gem_path' 2>$null | Select-Object -First 1)
+            if ($LASTEXITCODE -eq 0 -and $gemPath -and (Test-Path (Join-Path $gemPath "vendor/$expected"))) {
+                Copy-Item (Join-Path $gemPath "vendor/$expected") (Join-Path $vendorDir $expected) -Force
+            }
+        }
+
+        if (-not (Test-Path (Join-Path $vendorDir $expected))) {
+            Write-Warning 'Downloading the libui 0.1.2 gem to seed the native library.'
+            Push-Location $guiTmp
+            try {
+                & gem fetch libui -v 0.1.2 | Out-Null
+                $fetchOk = $LASTEXITCODE -eq 0
+                if ($fetchOk) {
+                    & gem unpack libui-0.1.2.gem | Out-Null
+                    $fetchOk = $LASTEXITCODE -eq 0
+                }
+                if ($fetchOk) {
+                    foreach ($name in @('libui.so', 'libui.dylib', 'libui.dll')) {
+                        $source = Join-Path $guiTmp "libui-0.1.2/vendor/$name"
+                        $target = Join-Path $vendorDir $name
+                        if ((Test-Path $source) -and -not (Test-Path $target)) {
+                            Copy-Item $source $target -Force
+                        }
+                    }
+                }
+            } finally {
+                Pop-Location
+            }
+        }
+
+        $built = $false
+        if (Test-Path (Join-Path $vendorDir $expected)) {
+            Write-Host 'Building LibUI from third_party/LibUI'
+            $gemFile = Join-Path $guiTmp 'libui-0.1.2.gem'
+            Push-Location $LibuiDir
+            try {
+                & gem build libui.gemspec --output $gemFile | Out-Null
+                $built = ($LASTEXITCODE -eq 0) -and (Test-Path $gemFile)
+            } finally {
+                Pop-Location
+            }
+            if ($built) {
+                & gem install --local $gemFile --user-install --no-document
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning 'Local LibUI gem install failed; trying RubyGems libui 0.1.2.'
+                    & gem install --user-install --no-document libui -v 0.1.2 | Out-Null
+                }
+            }
+        }
+        if (-not $built) {
+            Write-Warning 'Local LibUI native library unavailable; installing RubyGems libui 0.1.2.'
+            & gem install --user-install --no-document libui -v 0.1.2 | Out-Null
+        }
+
+        & gem install --user-install --no-document glimmer-dsl-libui -v '0.13.1' | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning 'Pinned glimmer-dsl-libui 0.13.1 unavailable; installing the current release.'
+            & gem install --user-install --no-document glimmer-dsl-libui | Out-Null
+        }
+        & gem list -i csv | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            & gem install --user-install --no-document csv | Out-Null
+        }
+
+        & ruby -e 'require "libui"; require "glimmer-dsl-libui"' | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            $guiOk = $true
+            Write-Host 'GUI gems verified (libui and glimmer-dsl-libui load).'
+        } else {
+            Write-Warning 'GUI gems could not be verified. See docs/gui-install.md.'
+        }
+    } catch {
+        Write-Warning "GUI dependency installation failed: $($_.Exception.Message)"
+    } finally {
+        Remove-Item -Recurse -Force $guiTmp -ErrorAction SilentlyContinue
+    }
+    return $guiOk
+}
+
 if ($Help) {
     Get-Help $PSCommandPath -Detailed
     return
@@ -86,6 +182,9 @@ if ($Venv -and $NoApp) {
 }
 if ($BuildBrowser -and $NoBrowser) {
     throw '-BuildBrowser conflicts with -NoBrowser.'
+}
+if ($Gui -and $NoApp) {
+    throw '-Gui needs the application tree; remove -NoApp.'
 }
 
 $Prefix = Resolve-FullPath $Prefix
@@ -106,6 +205,14 @@ if (-not [version]::TryParse($cmakeVersion, [ref]$parsedVersion)) {
 if (-not $NoApp -and -not (Get-Command ruby -ErrorAction SilentlyContinue)) {
     throw 'Ruby is required to install the application tree. Use -NoApp to omit it.'
 }
+if ($Gui) {
+    if (-not (Get-Command gem -ErrorAction SilentlyContinue)) {
+        throw '-Gui needs RubyGems (gem) on PATH.'
+    }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        throw '-Gui needs git to initialize third_party/LibUI.'
+    }
+}
 
 $browserDir = Join-Path $PSScriptRoot 'third_party/browser'
 if (-not $NoBrowser) {
@@ -119,6 +226,39 @@ if (-not $NoBrowser) {
         if ($LASTEXITCODE -ne 0) {
             throw 'git submodule update failed for third_party/browser.'
         }
+    }
+}
+
+$libuiDir = Join-Path $PSScriptRoot 'third_party/LibUI'
+$libuiVersionFile = Join-Path $libuiDir 'lib/libui/version.rb'
+if ($Gui) {
+    if (-not (Test-Path $libuiVersionFile)) {
+        Write-Host 'Initializing third_party/LibUI submodule'
+        & git -C $PSScriptRoot submodule update --init --depth 1 third_party/LibUI
+        if ($LASTEXITCODE -ne 0) {
+            throw 'git submodule update failed for third_party/LibUI.'
+        }
+    }
+    if (-not (Test-Path $libuiVersionFile)) {
+        throw 'third_party/LibUI is missing. Run: git submodule update --init third_party/LibUI'
+    }
+    $libuiVersion = $null
+    if ((Get-Content -Raw $libuiVersionFile) -match "VERSION\s*=\s*['""]([^'""]+)['""]") {
+        $libuiVersion = $Matches[1]
+    }
+    if ($libuiVersion -ne '0.1.2') {
+        Write-Host "third_party/LibUI is $($libuiVersion); checking out tag v0.1.2"
+        & git -C $libuiDir fetch --depth 1 origin refs/tags/v0.1.2:refs/tags/v0.1.2 2>$null
+        & git -C $libuiDir checkout --detach v0.1.2
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Could not check out third_party/LibUI tag v0.1.2.'
+        }
+        if ((Get-Content -Raw $libuiVersionFile) -match "VERSION\s*=\s*['""]([^'""]+)['""]") {
+            $libuiVersion = $Matches[1]
+        }
+    }
+    if ($libuiVersion -ne '0.1.2') {
+        throw "third_party/LibUI must be tag v0.1.2 for glimmer-dsl-libui (found $libuiVersion)."
     }
 }
 
@@ -166,7 +306,8 @@ $arguments = @(
     "-DINNTRACE_BUILD_TEX82=$(ConvertTo-OnOff $buildTex82)",
     "-DINNTRACE_BUILD_FUZZERS=$(ConvertTo-OnOff ([bool]$Fuzzers))",
     "-DINNTRACE_INSTALL_APPLICATION=$(ConvertTo-OnOff (-not $NoApp))",
-    "-DINNTRACE_INSTALL_BROWSER=$(ConvertTo-OnOff (-not $NoBrowser))"
+    "-DINNTRACE_INSTALL_BROWSER=$(ConvertTo-OnOff (-not $NoBrowser))",
+    "-DINNTRACE_INSTALL_GUI=$(ConvertTo-OnOff ([bool]$Gui))"
 )
 
 & cmake @arguments
@@ -179,6 +320,10 @@ if ($LASTEXITCODE -ne 0) { throw 'CMake build failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'CMake install failed.' }
 
 $appRoot = Join-Path $Prefix 'share/inntrace'
+if ($Gui) {
+    $script:GuiInstallOk = Install-GuiDependencies $libuiDir $onWindows
+}
+
 if ($Venv) {
     $python = Get-Command python -ErrorAction SilentlyContinue
     if (-not $python) {
@@ -210,6 +355,14 @@ if (-not $NoApp) {
     }
     if ($Venv) {
         Write-Host "  Python venv:  $(Join-Path $appRoot '.venv')"
+    }
+    if ($Gui) {
+        Write-Host '  GUI:          ruby inntrace.rb gui (Glimmer DSL for LibUI)'
+        if ($script:GuiInstallOk) {
+            Write-Host '  GUI gems:     installed for the invoking user'
+        } else {
+            Write-Host '  GUI gems:     NOT verified; see docs/gui-install.md'
+        }
     }
 }
 if (-not $NoBrowser) {

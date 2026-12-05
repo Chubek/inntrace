@@ -13,6 +13,7 @@ option(INNTRACE_BUILD_TEX82 "Build the bundled TeX82 report engine" ${INNTRACE_T
 option(INNTRACE_BUILD_FUZZERS "Build the libFuzzer harnesses (Clang and libruby headers required)" OFF)
 option(INNTRACE_INSTALL_APPLICATION "Install the Ruby/Python application tree" ON)
 option(INNTRACE_INSTALL_BROWSER "Install third_party/browser (Lightpanda source and built binary if present)" ON)
+option(INNTRACE_INSTALL_GUI "Install the native Glimmer/LibUI GUI sources (LibUI gems are installed by install.sh/Install.ps1)" OFF)
 
 set(INNTRACE_DATADIR "${CMAKE_INSTALL_DATADIR}/inntrace" CACHE PATH
     "Directory for the InnTRACE application, relative to the install prefix or absolute")
@@ -108,6 +109,49 @@ if(INNTRACE_INSTALL_APPLICATION)
     install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/inntrace"
       DESTINATION "${CMAKE_INSTALL_BINDIR}")
   endif()
+endif()
+
+if(INNTRACE_INSTALL_GUI)
+  if(NOT INNTRACE_INSTALL_APPLICATION)
+    message(FATAL_ERROR
+      "INNTRACE_INSTALL_GUI requires INNTRACE_INSTALL_APPLICATION. "
+      "The GUI launcher lives in the application tree.")
+  endif()
+
+  set(INNTRACE_LIBUI_VERSION_FILE
+      "${CMAKE_CURRENT_SOURCE_DIR}/third_party/LibUI/lib/libui/version.rb")
+  if(NOT EXISTS "${INNTRACE_LIBUI_VERSION_FILE}")
+    message(FATAL_ERROR
+      "third_party/LibUI is not initialized. Run "
+      "'git submodule update --init third_party/LibUI' (tag v0.1.2), or "
+      "configure with -DINNTRACE_INSTALL_GUI=OFF.")
+  endif()
+  file(READ "${INNTRACE_LIBUI_VERSION_FILE}" INNTRACE_LIBUI_VERSION_SOURCE)
+  if(NOT INNTRACE_LIBUI_VERSION_SOURCE MATCHES
+      "VERSION[ \t]*=[ \t]*['\"]0\\.1\\.2['\"]")
+    message(FATAL_ERROR
+      "third_party/LibUI must be tag v0.1.2 to match glimmer-dsl-libui. "
+      "Run: git -C third_party/LibUI checkout v0.1.2")
+  endif()
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/lib/gui.rb")
+    install(FILES lib/gui.rb DESTINATION "${INNTRACE_DATADIR}/lib")
+  else()
+    message(WARNING
+      "lib/gui.rb is not present yet; the GUI launcher will be missing from this install.")
+  endif()
+  if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/lib/gui")
+    install(DIRECTORY lib/gui/
+      DESTINATION "${INNTRACE_DATADIR}/lib/gui"
+      USE_SOURCE_PERMISSIONS
+      PATTERN "__pycache__" EXCLUDE
+      PATTERN "*.pyc" EXCLUDE)
+  endif()
+  install(FILES docs/gui-install.md DESTINATION "${INNTRACE_DATADIR}/docs" OPTIONAL)
+  message(STATUS
+    "GUI sources enabled. Install LibUI v0.1.2 and glimmer-dsl-libui with "
+    "'./install.sh --gui' or './Install.ps1 -Gui'; direct CMake installs only "
+    "copy the Ruby GUI sources.")
 endif()
 
 if(INNTRACE_INSTALL_BROWSER)

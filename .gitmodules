@@ -1,3 +1,6 @@
 [submodule "third_party/browser"]
 	path = third_party/browser
 	url = https://github.com/lightpanda-io/browser.git
+[submodule "third_party/LibUI"]
+	path = third_party/LibUI
+	url = https://github.com/kojix2/LibUI
