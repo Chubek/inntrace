@@ -23,6 +23,12 @@ port = 18893
 # daily_requests = 40            # Set your authorized cap before enabling live collection
 # spacing_seconds = 60
 # fixture_port = 18894
+# Outbound proxy for the Lightpanda browser/agent (not the [proxy] reverse-proxy
+# section below). Basic-auth credentials may be embedded in the URL, but prefer
+# environment variables for secrets: INNTRACE_BROWSER_PROXY and
+# INNTRACE_BROWSER_PROXY_BEARER_TOKEN override these TOML values.
+# proxy = "http://proxy.example:8080"
+# proxy_bearer_token = "replace-with-a-secret"
 
 [agent]
 # Lightpanda's agent worker for debugging pages and extending the extraction schema.

@@ -27,6 +27,38 @@ case ${INNTRACE_BROWSER_MODE:-live} in
   *) echo 'INNTRACE_BROWSER_MODE must be live or fixture' >&2; exit 2 ;;
 esac
 
+# Outbound proxy for Lightpanda. The sandbox clears the environment, so these
+# values are expanded into argv here rather than inherited via --setenv.
+proxy=${INNTRACE_BROWSER_PROXY:-}
+proxy_token=${INNTRACE_BROWSER_PROXY_BEARER_TOKEN:-}
+if [[ "${INNTRACE_BROWSER_MODE:-live}" == fixture ]] && { [[ -n "$proxy" ]] || [[ -n "$proxy_token" ]]; }; then
+  echo 'Remove browser.proxy/proxy_bearer_token in fixture mode: loopback-only browser cannot use an outbound proxy' >&2
+  exit 2
+fi
+if [[ -n "$proxy" ]]; then
+  if [[ "$proxy" != http://?* && "$proxy" != https://?* ]]; then
+    echo 'INNTRACE_BROWSER_PROXY must be an http:// or https:// URL with a host' >&2
+    exit 2
+  fi
+  if [[ "$proxy" =~ [[:space:]] ]]; then
+    echo 'INNTRACE_BROWSER_PROXY must not contain whitespace' >&2
+    exit 2
+  fi
+  proxy_host=${proxy#*://}
+  if [[ -z "$proxy_host" || "$proxy_host" == /* ]]; then
+    echo 'INNTRACE_BROWSER_PROXY must include a host' >&2
+    exit 2
+  fi
+  network+=(--http-proxy "$proxy")
+fi
+if [[ -n "$proxy_token" ]]; then
+  if [[ "$proxy_token" =~ [[:space:]] ]]; then
+    echo 'INNTRACE_BROWSER_PROXY_BEARER_TOKEN must not contain whitespace' >&2
+    exit 2
+  fi
+  network+=(--proxy-bearer-token "$proxy_token")
+fi
+
 # The sandbox starts with an empty environment. Pass only the credentials the
 # agent needs; provider-specific keys stay outside unless configured here.
 environment=()

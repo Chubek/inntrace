@@ -243,7 +243,15 @@ Dir.mktmpdir do |dir|
   check(calls.all? { |path| path.end_with?('.toml') }, 'TOML validator did not receive a TOML candidate')
 
   secret_toml = File.join(dir, 'secret.toml')
-  File.write(secret_toml, "[agent]\napi_key = \"sk-secret\"\napi_key_file = \"key.txt\"\n")
+  File.write(secret_toml, <<~TOML)
+    [agent]
+    api_key = "sk-secret"
+    api_key_file = "key.txt"
+
+    [browser]
+    proxy = "http://user:pass@proxy.example:8080"
+    proxy_bearer_token = "secret-token"
+  TOML
   secret_editor = InnTRACE::GUI::ConfigEditor.new(
     root: dir, env: {}, paths: { toml: secret_toml },
     backup_dir: File.join(dir, 'backups'), toml_runner: runner
@@ -251,6 +259,12 @@ Dir.mktmpdir do |dir|
   masked = secret_editor.masked_toml_text
   check(masked.include?('api_key = "***"'), 'TOML credential not masked')
   check(masked.include?('api_key_file = "key.txt"'), 'TOML key-file path was over-masked')
+  check(masked.include?('proxy_bearer_token = "***"'), 'TOML proxy bearer token not masked')
+  check(masked.include?('://***@'), 'TOML proxy URL credentials not masked')
+  %w[browser.proxy browser.proxy_bearer_token].each do |key|
+    check(InnTRACE::GUI::ConfigEditor::TOML_SETTING_KEYS.include?(key),
+          "#{key} missing from structured TOML editors")
+  end
 end
 
 # An inherited TOML file must never replace the candidate JSON file during

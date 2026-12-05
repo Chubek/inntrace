@@ -24,6 +24,39 @@ systemd-run --user --unit=inntrace-lightpanda --property=Restart=on-failure \
 
 The launcher uses Linux Bubblewrap with private filesystem and process namespaces, ephemeral storage, a read-only Lightpanda binary, and no inherited environment. Lightpanda exposes its native MCP tools on `127.0.0.1:18893`, obeys `robots.txt`, and blocks requests to private/internal networks in live mode. Use a trusted host account: the loopback MCP endpoint has no authentication. Set `INNTRACE_BROWSER_PORT` on both services to use a different port.
 
+## Outbound proxy
+
+Set an outbound HTTP proxy for Lightpanda in the `[browser]` table of
+`InnTRACE.toml`:
+
+```toml
+[browser]
+mode = "live"
+proxy = "http://proxy.example:8080"
+# Optional bearer auth instead of basic-auth credentials in the URL:
+# proxy_bearer_token = "..."
+```
+
+The launcher maps these to Lightpanda's `--http-proxy` and
+`--proxy-bearer-token` options for both `competitors-work` and the debugging
+agent. Environment variables take precedence, matching the rest of the
+configuration system:
+
+```sh
+INNTRACE_BROWSER_PROXY=http://user:pass@proxy.example:8080
+INNTRACE_BROWSER_PROXY_BEARER_TOKEN=...
+```
+
+`browser.proxy` must be an `http://` or `https://` URL with a host and no
+whitespace; basic-auth credentials may be embedded in the URL. Prefer
+environment variables or a secret store for the bearer token and URL
+credentials: the values are visible in the browser process arguments and, for
+TOML, readable by the service account. Do not set either proxy option in
+`fixture` mode — that mode deliberately permits only loopback traffic and the
+launcher rejects the combination. The separate `[proxy]` table in
+`InnTRACE.toml` configures the MCP reverse proxy (nginx/Caddy/cloudflared) and
+is unrelated to this outbound browser proxy.
+
 The local CMake and `install.sh` installers copy this submodule to `<prefix>/share/inntrace/third_party/browser` and install `zig-out` when it has already been built. Pass `--no-browser` to omit it, or `--build-browser` to run the build before installing. `Install.ps1` installs the source tree but does not build Lightpanda on native Windows.
 
 Use the live collector only if your agreement authorizes competitive collection and historical retention. Set the daily cap to your permitted number of **top-level page navigations** (a navigation can also load subresources).

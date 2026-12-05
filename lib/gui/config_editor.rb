@@ -64,7 +64,9 @@ module InnTRACE
           'port' => 'INNTRACE_BROWSER_PORT',
           'daily_requests' => 'INNTRACE_BROWSER_DAILY_REQUESTS',
           'spacing_seconds' => 'INNTRACE_BROWSER_SPACING',
-          'fixture_port' => 'INNTRACE_BROWSER_FIXTURE_PORT'
+          'fixture_port' => 'INNTRACE_BROWSER_FIXTURE_PORT',
+          'proxy' => 'INNTRACE_BROWSER_PROXY',
+          'proxy_bearer_token' => 'INNTRACE_BROWSER_PROXY_BEARER_TOKEN'
         },
         'mcp' => {
           'report_provider' => 'INNTRACE_REPORT_PROVIDER',
@@ -221,8 +223,9 @@ module InnTRACE
       def masked_toml_text
         read_toml_text.lines.map do |line|
           match = line.match(/\A(\s*)([A-Za-z0-9_.-]+)(\s*=\s*)(.*?)(\r?\n)?\z/)
-          next line unless match && secret_key?(match[2])
-          "#{match[1]}#{match[2]}#{match[3]}\"***\"#{match[5] || "\n"}"
+          next line unless match
+          value = secret_key?(match[2]) ? '"***"' : mask_url_credentials(match[4])
+          "#{match[1]}#{match[2]}#{match[3]}#{value}#{match[5] || "\n"}"
         end.join
       end
 

@@ -15,6 +15,35 @@ case ${INNTRACE_BROWSER_MODE:-live} in
   *) echo 'INNTRACE_BROWSER_MODE must be live or fixture' >&2; exit 2 ;;
 esac
 
+# Outbound proxy for Lightpanda. The sandbox clears the environment, so these
+# values are expanded into argv here rather than inherited via --setenv.
+proxy=${INNTRACE_BROWSER_PROXY:-}
+proxy_token=${INNTRACE_BROWSER_PROXY_BEARER_TOKEN:-}
+if [ "${INNTRACE_BROWSER_MODE:-live}" = fixture ] && { [ -n "$proxy" ] || [ -n "$proxy_token" ]; }; then
+  echo 'Remove browser.proxy/proxy_bearer_token in fixture mode: loopback-only browser cannot use an outbound proxy' >&2
+  exit 2
+fi
+if [ -n "$proxy" ]; then
+  case "$proxy" in
+    http://?*|https://?*) ;;
+    *) echo 'INNTRACE_BROWSER_PROXY must be an http:// or https:// URL with a host' >&2; exit 2 ;;
+  esac
+  case "$proxy" in
+    *[[:space:]]*) echo 'INNTRACE_BROWSER_PROXY must not contain whitespace' >&2; exit 2 ;;
+  esac
+  proxy_host=${proxy#*://}
+  case "$proxy_host" in
+    ''|/*) echo 'INNTRACE_BROWSER_PROXY must include a host' >&2; exit 2 ;;
+  esac
+  set -- "$@" --http-proxy "$proxy"
+fi
+if [ -n "$proxy_token" ]; then
+  case "$proxy_token" in
+    *[[:space:]]*) echo 'INNTRACE_BROWSER_PROXY_BEARER_TOKEN must not contain whitespace' >&2; exit 2 ;;
+  esac
+  set -- "$@" --proxy-bearer-token "$proxy_token"
+fi
+
 set -- mcp --host 127.0.0.1 --port "$port" --http-session-timeout 120 \
   --obey-robots --tools goto,structuredData,extract,markdown,getUrl "$@"
 

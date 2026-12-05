@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import tomllib
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 PATHS = {
@@ -33,6 +34,8 @@ SETTINGS = {
         "daily_requests": ("INNTRACE_BROWSER_DAILY_REQUESTS", int),
         "spacing_seconds": ("INNTRACE_BROWSER_SPACING", int),
         "fixture_port": ("INNTRACE_BROWSER_FIXTURE_PORT", int),
+        "proxy": ("INNTRACE_BROWSER_PROXY", str),
+        "proxy_bearer_token": ("INNTRACE_BROWSER_PROXY_BEARER_TOKEN", str),
     },
     "mcp": {
         "report_provider": ("INNTRACE_REPORT_PROVIDER", str),
@@ -90,6 +93,19 @@ class Config:
                 if type(value) is not kind or isinstance(value, str) and (not value or "\0" in value):
                     raise ValueError(f"{section}.{key} must be a {kind.__name__}")
                 env.setdefault(name, {True: "yes", False: "no"}[value] if kind is bool else str(value))
+        browser = self.table("browser")
+        proxy = browser.get("proxy")
+        if proxy is not None:
+            if not isinstance(proxy, str) or not proxy or "\0" in proxy or any(ch.isspace() for ch in proxy):
+                raise ValueError("browser.proxy must be a nonempty URL without whitespace or NUL")
+            parsed = urlsplit(proxy)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                raise ValueError("browser.proxy must be an http(s) URL with a host")
+        token = browser.get("proxy_bearer_token")
+        if token is not None and (
+            not isinstance(token, str) or not token or "\0" in token or any(ch.isspace() for ch in token)
+        ):
+            raise ValueError("browser.proxy_bearer_token must be a nonempty token without whitespace or NUL")
         base_url = env.get("INNTRACE_AGENT_BASE_URL")
         if base_url:
             env.setdefault("OPENAI_BASE_URL", base_url)

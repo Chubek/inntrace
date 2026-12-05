@@ -173,6 +173,15 @@ docker run --rm -d --name inntrace \
   inntrace
 ```
 
+For an outbound browser proxy in Docker, pass the environment overrides
+directly; the container's browser supervisor does not expand `[browser]` TOML
+values into its environment:
+
+```sh
+-e INNTRACE_BROWSER_PROXY=http://proxy.example:8080 \
+-e INNTRACE_BROWSER_PROXY_BEARER_TOKEN=... \
+```
+
 Restart the container after changing the competitor map or TOML. The
 competitor database records a mode; do not switch the same volume between
 `live` and `fixture` without changing the database path.
