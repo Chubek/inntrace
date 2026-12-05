@@ -112,3 +112,34 @@ sqlite3 -header -column competitors.sqlite3 \
 ```
 
 For local fixture verification, use `INNTRACE_BROWSER_MODE=fixture` on both services and point `INNTRACE_COMPETITORS` to a file of `http://127.0.0.1:18894/hotel/...` fixture URLs (override the fixture port with `INNTRACE_BROWSER_FIXTURE_PORT`). This mode uses a separate database by default, permits only loopback browser traffic, and refreshes on a seconds-scale cadence.
+
+## Offline scraper test
+
+The automated suite includes synthetic Booking-like HTML pages in
+`test/fixtures/` and a loopback competitor map in
+`test/fixtures/competitors_fixture.json`. `test/competitor_fixture_check.rb`
+stubs only the Lightpanda MCP transport, then runs the real
+`Lightpanda.collect` parser and `CompetitorSurvey` code:
+
+```sh
+ruby test/competitor_fixture_check.rb
+ruby test/all.rb
+```
+
+It verifies extracted names, addresses, ratings, review counts, amenities,
+room names, displayed prices, cached markdown, and successful attempts, plus
+the `blocked` and `invalid` failure branches. No Booking.com pages are fetched,
+no network collection is performed, and a built Lightpanda binary is not
+required. Do not replace these synthetic fixtures with `wget`-downloaded
+Booking.com pages: live collection requires the authorization, quota, and
+`robots.txt` controls described above, and the fixture test deliberately keeps
+the browser offline.
+
+An authorized two-page live smoke test with the prebuilt Lightpanda 1.0.7
+binary (December 2026) reached Booking.com and recorded both navigations, but
+Booking.com returned `HTTP 202 Accepted` with a WebGL-dependent challenge page.
+Lightpanda rendered no hotel DOM or markdown, so the collector correctly
+recorded `invalid` attempts and backed off. This is not a confirmed no-offer or
+a scraper defect: the page presented no extractable lodging facts. A live
+deployment needs a browser/provider arrangement that returns renderable hotel
+content before `competitor_history` can be populated from real pages.

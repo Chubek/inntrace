@@ -1,0 +1,4 @@
+{
+  "canal-hotel": "http://127.0.0.1:18894/hotel/nl/fixture-canal.html",
+  "garden-hotel": "http://127.0.0.1:18894/hotel/nl/fixture-garden.html?checkin=2026-12-10&checkout=2026-12-12&group_adults=2"
+}
